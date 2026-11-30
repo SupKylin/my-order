@@ -15,6 +15,7 @@ const meta = useMeta(),
     username: '',
     displayName: '',
     role: 'operations',
+    purchaseChannelId: null,
     active: true,
     password: '',
   });
@@ -30,15 +31,25 @@ function edit(row) {
           username: row.username,
           displayName: row.displayName,
           role: row.role,
+          purchaseChannelId: row.purchaseChannelId ?? null,
           active: row.active,
           password: '',
         }
-      : { username: '', displayName: '', role: 'operations', active: true, password: '' },
+      : {
+          username: '',
+          displayName: '',
+          role: 'operations',
+          purchaseChannelId: null,
+          active: true,
+          password: '',
+        },
   );
   dialog.value = true;
 }
 async function save() {
   if (saving.value) return;
+  if (form.role === 'externalPurchasing' && !form.purchaseChannelId)
+    return ElMessage.warning('请选择关联采购渠道');
   saving.value = true;
   try {
     if (editing.value) await userApi.update(editing.value.id, { ...form });
@@ -82,6 +93,13 @@ onMounted(async () => {
           >{{ meta.roles[row.role] }}</el-tag
         ></template
       ></el-table-column
+    ><el-table-column label="关联采购渠道" min-width="160">
+      <template #default="{ row }">{{
+        row.role === 'externalPurchasing'
+          ? meta.purchaseChannels.find((channel) => channel.id === row.purchaseChannelId)?.value ||
+            '渠道已停用或删除'
+          : '—'
+      }}</template> </el-table-column
     ><el-table-column label="状态" min-width="110"
       ><template #default="{ row }"
         ><span :class="row.active ? 'success-text' : 'muted'">{{
@@ -122,6 +140,22 @@ onMounted(async () => {
             :key="key"
             :value="key"
             :label="label" /></el-select></el-form-item
+      ><el-form-item
+        v-if="form.role === 'externalPurchasing'"
+        label="关联采购渠道（必选）"
+        required
+      >
+        <el-select v-model="form.purchaseChannelId" filterable placeholder="请选择一个采购渠道">
+          <el-option
+            v-for="channel in meta.purchaseChannels"
+            :key="channel.id"
+            :value="channel.id"
+            :label="channel.value"
+          />
+        </el-select>
+        <small class="muted"
+          >仅可访问该渠道订单；同一渠道可以绑定多个外部账号。</small
+        > </el-form-item
       ><el-form-item :label="editing ? '重置密码（留空则不修改）' : '登录密码（至少 8 位）'"
         ><el-input
           v-model="form.password"

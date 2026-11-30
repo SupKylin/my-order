@@ -1,5 +1,6 @@
 const common = [
   '/home',
+  '/external-purchase-orders',
   '/store-summary',
   '/purchase-statistics',
   '/orders',
@@ -11,6 +12,7 @@ const common = [
   '/imports',
 ];
 const paths = {
+  externalPurchasing: ['/external-purchase-orders'],
   supervisor: [
     ...common,
     '/stores',
@@ -39,3 +41,6 @@ export function canViewAllActivity(role) {
 export const canAssignChannel = (role) => ['admin', 'purchasing'].includes(role);
 export const canEditPurchaseNotes = canAssignChannel;
 export const canCloseOrders = (role) => ['admin', 'supervisor', 'purchasing'].includes(role);
+
+export const landingPath = (role) =>
+  role === 'externalPurchasing' ? '/external-purchase-orders' : '/home';

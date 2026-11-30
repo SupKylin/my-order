@@ -22,8 +22,8 @@ const emit = defineEmits([
   'after-sale',
   'channel-change',
   'loss-mark',
-  'tracking',
   'closure',
+  'tracking',
 ]);
 const table = ref();
 const compactOperations = ref(false);
@@ -57,12 +57,12 @@ const canSelectRow = (row) =>
   canEditOrder(row) ||
   Boolean(
     props.canClose &&
-      row?.isManuallyClosed &&
-      !['WFS', 'WFSFULFILLED'].includes(
-        String(row?.fulfillmentParty ?? '')
-          .trim()
-          .toUpperCase(),
-      ),
+    row?.isManuallyClosed &&
+    !['WFS', 'WFSFULFILLED'].includes(
+      String(row?.fulfillmentParty ?? '')
+        .trim()
+        .toUpperCase(),
+    ),
   );
 defineExpose({
   clearSelection: () => table.value?.clearSelection(),
@@ -79,90 +79,46 @@ defineExpose({
 });
 </script>
 <template>
-  <el-table
-    ref="table"
-    v-loading="loading"
-    :data="rows"
-    row-key="id"
-    class="orders-table"
-    :row-class-name="shippingRowClass"
-    @selection-change="emit('selection-change', $event)"
-    height="100%"
-  >
-    <el-table-column
-      type="selection"
-      width="46"
-      fixed
-      :selectable="canSelectRow"
-      reserve-selection
-    />
-    <el-table-column type="expand" width="40" fixed
-      ><template #default="{ row }"><ProductDetails :row="row" /></template
-    ></el-table-column>
-    <el-table-column
-      v-for="field in columns"
-      :key="field.key"
-      :prop="field.key"
-      :label="field.label"
-      :min-width="field.width"
-      :fixed="field.fixed"
-      :align="field.type === 'money' ? 'right' : 'left'"
-      :show-overflow-tooltip="
-        !['image', 'storeOwner'].includes(field.type) &&
+  <el-table ref="table" v-loading="loading" :data="rows" row-key="id" class="orders-table"
+    :row-class-name="shippingRowClass" @selection-change="emit('selection-change', $event)" height="100%">
+    <el-table-column type="selection" width="46" fixed :selectable="canSelectRow" reserve-selection />
+    <el-table-column type="expand" width="40" fixed><template #default="{ row }">
+        <ProductDetails :row="row" />
+      </template></el-table-column>
+    <el-table-column v-for="field in columns" :key="field.key" :prop="field.key" :label="field.label"
+      :min-width="field.width" :fixed="field.fixed" :align="field.type === 'money' ? 'right' : 'left'"
+      :show-overflow-tooltip="!['image', 'storeOwner'].includes(field.type) &&
         !['shopName', 'orderNumber', 'platformShipDate', 'purchaseStatus'].includes(field.key)
-      "
-    >
-      <template #default="{ row }"
-        ><OrderCell
-          :row="row"
-          :field="field"
-          :warning="warnings[row.id]"
-          :warning-now="warningNow"
-          @tracking="emit('tracking', $event)"
-      /></template>
+        ">
+      <template #default="{ row }">
+        <OrderCell :row="row" :field="field" :warning="warnings[row.id]" :warning-now="warningNow"
+          @tracking="emit('tracking', $event)" />
+      </template>
     </el-table-column>
-    <el-table-column v-if="showOperations" label="操作" fixed="right" :width="operationWidth"
-      ><template #default="{ row }">
+    <el-table-column v-if="showOperations" label="操作" fixed="right" :width="operationWidth"><template
+        #default="{ row }">
         <div v-if="row.isManuallyClosed" class="order-row-actions">
-          <el-button
-            v-if="canClose"
-            link
-            type="primary"
-            @click="emit('closure', row, false)"
-            >重新打开</el-button
-          >
+          <el-button v-if="canClose" link type="primary" @click="emit('closure', row, false)">重新打开</el-button>
           <el-tag v-else type="danger" effect="dark" size="small">已关闭</el-tag>
         </div>
         <div v-else-if="canEditOrder(row)" class="order-row-actions">
           <el-button link type="primary" @click="emit('edit', row)">编辑</el-button>
-          <el-button v-if="canAssign" link type="primary" @click="emit('assign', row)"
-            >分配渠道</el-button
-          >
+          <el-button v-if="canAssign" link type="primary" @click="emit('assign', row)">分配渠道</el-button>
           <el-button link type="primary" @click="emit('after-sale', row)">采购售后</el-button>
-          <el-button link type="primary" @click="emit('channel-change', row)"
-            >采购渠道变更</el-button
-          >
+          <el-button link type="primary" @click="emit('channel-change', row)">采购渠道变更</el-button>
           <el-button link :type="row.isLoss ? 'info' : 'danger'" @click="emit('loss-mark', row)">
             {{ row.isLoss ? '取消亏损标记' : '标记亏损' }}
           </el-button>
-          <el-button
-            v-if="canClose && row.canCloseOrder"
-            link
-            type="danger"
-            @click="emit('closure', row, true)"
-            >关闭订单</el-button
-          >
+          <el-button v-if="canClose && row.canCloseOrder" link type="danger"
+            @click="emit('closure', row, true)">关闭订单</el-button>
         </div>
         <span v-else class="muted" title="由 Walmart 同步维护">WFS 只读</span>
-      </template></el-table-column
-    >
-    <template #empty
-      ><el-empty description="暂无匹配的商品明细，请在店铺管理中同步 Walmart 订单" :image-size="90">
+      </template></el-table-column>
+    <template #empty><el-empty description="暂无匹配的商品明细，请在店铺管理中同步 Walmart 订单" :image-size="90">
         <!-- 订单来源统一为 Walmart API，保留原 Excel 导入按钮。
         <el-button type="primary" :icon="Upload" @click="emit('import')">导入第一份订单</el-button>
         -->
-      </el-empty></template
-    >
+      </el-empty></template>
   </el-table>
 </template>
 
@@ -173,6 +129,7 @@ defineExpose({
   align-items: center;
   gap: 8px 12px;
 }
+
 .order-row-actions :deep(.el-button) {
   margin: 0;
   flex: 0 0 auto;

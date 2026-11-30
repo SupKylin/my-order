@@ -73,6 +73,11 @@ export function createAuthRouter() {
 
   router.use(requireAuth, requireCsrf);
   router.use(auditRequests);
+  router.use((req, res, next) => {
+    if (req.user.role === 'externalPurchasing')
+      assert(['/me', '/logout', '/password'].includes(req.path), '当前账号没有此功能权限', 403);
+    next();
+  });
   router.get('/order-table-preferences', (req, res) =>
     res.json({ preferences: req.user.orderTablePreferences ?? null }),
   );
