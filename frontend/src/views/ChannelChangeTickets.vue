@@ -2,7 +2,7 @@
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { channelChangesApi } from '../api/channel-change-tickets';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { useMeta } from '../stores/meta';
 import { useAuth } from '../stores/auth';
 import { api } from '../api/http';
@@ -25,6 +25,8 @@ const table = ref(null),
   assignDialog = ref(false),
   assignBusy = ref(false),
   assignOpening = ref(false),
+  assignmentStatus = ref(''),
+  closeBusy = ref(false),
   assignmentChannels = ref([]),
   assignmentItems = ref([]);
 const assignmentSummary = ref(null),
@@ -36,8 +38,8 @@ function tickClock() {
     ? serverClock.time + performance.now() - serverClock.received
     : Date.now();
 }
-const selectable = (row) =>
-  assignmentAllowed.value && row.status === 'open' && !row.appliedAt && canEditOrder(row.item);
+const selectable = (row) => row.status === 'open' && canEditOrder(row.item);
+const assignable = (row) => assignmentAllowed.value && selectable(row) && !row.appliedAt;
 function clearSelection() {
   table.value?.clearSelection();
   selected.value = [];
@@ -46,7 +48,7 @@ async function openAssign() {
   if (!assignmentAllowed.value || assignOpening.value || assignBusy.value) return;
   if (!selected.value.length || selected.value.length > 500)
     return ElMessage.warning('请选择 1 至 500 条工单');
-  if (selected.value.some((row) => !selectable(row)))
+  if (selected.value.some((row) => !assignable(row)))
     return ElMessage.warning('只能分配处理中且尚未确认变更的非WFS工单');
   if (selected.value.some((row) => row.item.allocatable !== '是'))
     return ElMessage.warning('所选订单包含未审核或不可分配项，请先将是否可分配设置为“是”');
@@ -55,6 +57,7 @@ async function openAssign() {
   try {
     await meta.load(true);
     assignmentChannels.value = [];
+    assignmentStatus.value = '';
     assignDialog.value = true;
   } finally {
     assignOpening.value = false;
@@ -67,13 +70,38 @@ async function assign() {
     const result = await channelChangesApi.batchApply({
       items: assignmentItems.value,
       targetChannels: assignmentChannels.value,
+      purchaseStatus: assignmentStatus.value || null,
     });
-    ElMessage.success(`已确认 ${result.updated} 条工单变更，采购状态已清空`);
+    ElMessage.success(`已确认 ${result.updated} 条工单变更，采购状态已更新`);
     assignDialog.value = false;
     clearSelection();
     await load();
   } finally {
     assignBusy.value = false;
+  }
+}
+async function closeSelected() {
+  if (closeBusy.value || assignBusy.value || assignOpening.value || loading.value) return;
+  if (!selected.value.length || selected.value.length > 500)
+    return ElMessage.warning('请选择 1 至 500 条工单');
+  if (selected.value.some((row) => !selectable(row)))
+    return ElMessage.warning('只能关闭处理中且非WFS的工单');
+  const items = selected.value.map(({ id, version }) => ({ id, version }));
+  closeBusy.value = true;
+  try {
+    await ElMessageBox.confirm(
+      `确认关闭选中的 ${items.length} 条工单？关闭不会执行或撤销渠道变更，任一工单冲突则整批不关闭。`,
+      '批量关闭工单',
+      { type: 'warning' },
+    );
+    const result = await channelChangesApi.batchClose({ items });
+    ElMessage.success(`已关闭 ${result.updated} 条工单`);
+    clearSelection();
+    await load();
+  } catch {
+    // 取消无操作，请求失败由统一拦截器提示并保留选择。
+  } finally {
+    closeBusy.value = false;
   }
 }
 function ticketChanged() {
@@ -229,10 +257,16 @@ onBeforeUnmount(() => {
       <div class="actions">
         <el-button
           v-if="assignmentAllowed"
-          :disabled="!selected.length || loading || assignBusy"
+          :disabled="!selected.length || loading || assignBusy || closeBusy"
           :loading="assignOpening"
           @click="openAssign"
-          >批量分配采购渠道</el-button
+          >批量变更采购渠道</el-button
+        >
+        <el-button
+          :loading="closeBusy"
+          :disabled="!selected.length || loading || assignBusy || assignOpening"
+          @click="closeSelected"
+          >批量关闭工单</el-button
         >
         <el-button :loading="exportBusy" :disabled="loading" @click="exportRows">导出订单</el-button
         ><el-button :loading="loading || optionsLoading" @click="refresh">刷新</el-button>
@@ -338,7 +372,6 @@ onBeforeUnmount(() => {
       @selection-change="selected = $event"
     >
       <el-table-column
-        v-if="assignmentAllowed"
         type="selection"
         width="46"
         fixed
@@ -352,11 +385,6 @@ onBeforeUnmount(() => {
       <el-table-column label="变更前采购渠道" min-width="170"
         ><template #default="{ row }">{{
           row.beforeChannels.join(' / ') || '未分配'
-        }}</template></el-table-column
-      >
-      <el-table-column label="目标采购渠道" min-width="170"
-        ><template #default="{ row }">{{
-          row.targetChannels.join(' / ') || '待分配'
         }}</template></el-table-column
       >
       <el-table-column label="当前采购渠道" min-width="170"
@@ -417,11 +445,24 @@ onBeforeUnmount(() => {
     v-if="assignmentAllowed && assignDialog"
     v-model="assignDialog"
     v-model:channels="assignmentChannels"
+    title="批量变更采购渠道"
     :count="assignmentItems.length"
     :assign-busy="assignBusy"
-    :description="`为选中的 ${assignmentItems.length} 条工单批量确认渠道变更，并写回申请的采购信息、清空采购状态和原采购成功时间。任一工单校验失败则整批不修改。`"
+    :description="`为选中的 ${assignmentItems.length} 条工单批量确认渠道变更，并写回申请的采购信息及所选采购状态；成功时间沿用订单规则更新。任一工单校验失败则整批不修改。`"
     @submit="assign"
-  />
+  >
+    <el-form-item label="采购状态">
+      <el-select v-model="assignmentStatus" :disabled="assignBusy" placeholder="未填写（空值）">
+        <el-option label="未填写（空值）" value="" />
+        <el-option
+          v-for="status in meta.fieldMap.purchaseStatus?.options"
+          :key="status"
+          :value="status"
+          :label="status"
+        />
+      </el-select>
+    </el-form-item>
+  </AssignmentDialog>
   <ChannelChangeDrawer
     v-if="route.query.ticket"
     :ticket-id="route.query.ticket"

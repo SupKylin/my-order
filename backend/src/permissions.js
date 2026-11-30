@@ -20,6 +20,7 @@ export const rolePermissions = {
     'risk-addresses',
     'orderStatus',
     'procurement',
+    'close-orders',
   ],
   purchasing: [
     ...common,
@@ -29,6 +30,7 @@ export const rolePermissions = {
     'procurement',
     'assign-channel',
     'purchase-notes',
+    'close-orders',
   ],
   operations: [...common, 'risk-addresses', 'orderStatus'],
 };

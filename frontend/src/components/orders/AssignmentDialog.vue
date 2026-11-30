@@ -2,14 +2,19 @@
 import { useMeta } from '../../stores/meta';
 const assignDialog = defineModel({ type: Boolean });
 const channels = defineModel('channels', { type: Array, required: true });
-defineProps({ count: Number, assignBusy: Boolean, description: String });
+defineProps({
+  count: Number,
+  assignBusy: Boolean,
+  description: String,
+  title: { type: String, default: '分配采购渠道' },
+});
 const emit = defineEmits(['submit']);
 const meta = useMeta();
 </script>
 <template>
   <el-dialog
     v-model="assignDialog"
-    title="分配采购渠道"
+    :title="title"
     width="460px"
     :close-on-click-modal="!assignBusy"
     :close-on-press-escape="!assignBusy"
@@ -29,7 +34,8 @@ const meta = useMeta();
             v-for="channel in meta.fieldMap.purchaseChannel?.options"
             :key="channel"
             :value="channel"
-            :label="channel" /></el-select></el-form-item></el-form
+            :label="channel" /></el-select></el-form-item
+      ><slot /></el-form
     ><el-alert
       title="仅“是否可分配”为“是”的订单可以分配渠道；未审核或不可分配的订单请先调整状态。"
       type="info"

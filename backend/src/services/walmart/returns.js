@@ -279,6 +279,7 @@ export async function syncOrderReturns({
             if (!linked) result.pending++;
           }
           for (const item of items) {
+            if (item.isManuallyClosed) continue;
             const lines = details.get(item.id) || [];
             if (!lines.length && !item.returnInfo) continue;
             lines.sort(

@@ -44,6 +44,10 @@ export async function repairOrderIncentives(store, remote, { apply = false } = {
           });
           continue;
         }
+        if (item.isManuallyClosed) {
+          results.push({ ...identity, itemId: item.id, status: 'skipped', reason: '订单已关闭，仅同步平台状态' });
+          continue;
+        }
         const amount = orderLineAmount(line);
         const purchase = await Purchase.findOne({
           where: { itemId: item.id },

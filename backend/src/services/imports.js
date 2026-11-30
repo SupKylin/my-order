@@ -578,6 +578,11 @@ export async function commitImport(id, user, kind = 'legacy') {
         row.skipReason = WFS_READ_ONLY_REASON;
         continue;
       }
+      if (item?.isManuallyClosed) {
+        row.action = 'missing';
+        row.skipReason = '订单已关闭，仅允许 Walmart 官方同步更新订单状态';
+        continue;
+      }
       // 新预览核对采购快照，平台同步不构成采购冲突；旧预览继续严格校验版本。
       const changed =
         kind === 'purchase' && row.expectedPurchaseFingerprint

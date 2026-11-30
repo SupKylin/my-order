@@ -6,6 +6,7 @@ import { storedChannels } from './lib/channels.js';
 import { priceFactorLevel } from './lib/price-factor.js';
 import { isWfsOrder } from './lib/order-write-policy.js';
 import { itemProfit } from './lib/order-profit.js';
+import { canClosePurchaseFailure } from './lib/order-closure.js';
 export const db = new Sequelize(config.db.database, config.db.username, config.db.password, {
   dialect: 'mysql',
   host: config.db.host,
@@ -87,6 +88,7 @@ export const OrderItem = db.define(
     walmart: { type: DataTypes.JSON, allowNull: true },
     returnInfo: { type: DataTypes.JSON, allowNull: true },
     isLoss: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+    isManuallyClosed: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
     addressKey: { type: DataTypes.STRING(64), allowNull: true },
     ...attrs('item'),
     version: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 1 },
@@ -425,6 +427,11 @@ export function serializeItem(instance) {
     id: value.id,
     version: value.version,
     isLoss: Boolean(value.isLoss),
+    isManuallyClosed: Boolean(value.isManuallyClosed),
+    canCloseOrder:
+      !value.isManuallyClosed &&
+      !isWfsOrder(value) &&
+      canClosePurchaseFailure(value.purchase?.purchaseStatus, value.purchase?.allocatable),
     orderNumber: value.order?.orderNumber,
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
@@ -437,7 +444,7 @@ export function serializeItem(instance) {
     storeCommissionRate: value.store?.commissionRate ?? null,
     purchaseAfterSale: value.purchaseAfterSale || null,
     channelChangeTicket: value.channelChangeTicket || null,
-    manualEditable: !isWfsOrder(value),
+    manualEditable: !isWfsOrder(value) && !value.isManuallyClosed,
     priceFactorLevel: priceFactorLevel(value.purchase?.priceFactor),
     purchaseConfirmedAt: value.purchase?.purchaseConfirmedAt || null,
     purchaseAssignedAt: value.purchase?.purchaseAssignedAt || null,

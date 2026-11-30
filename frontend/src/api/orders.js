@@ -67,6 +67,10 @@ export const orderApi = {
   remove: (id, version) => api.delete(`/orders/${id}`, { data: { version } }),
   removeMany: (items) => api.post('/orders/batch-delete', { items }),
   updateLossMark: (items, isLoss) => api.post('/orders/batch-loss-mark', { items, isLoss }),
+  updateClosure: (id, version, isManuallyClosed) =>
+    api.post(`/orders/${id}/closure`, { version, isManuallyClosed }),
+  updateClosures: (items, isManuallyClosed) =>
+    api.post('/orders/batch-closure', { items, isManuallyClosed }),
   updateStatus: (items, orderStatus) => api.post('/orders/batch-status', { items, orderStatus }),
   updateFollowupNote: (items, mode, followupNote) =>
     api.post('/orders/batch-followup-note', { items, mode, followupNote }),

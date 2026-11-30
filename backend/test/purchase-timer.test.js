@@ -167,8 +167,9 @@ test('服务器筛选按同一 24/48 小时边界，和价格、渠道、状态�
       { '$purchase.purchaseConfirmedAt$': expected },
     );
     assert.deepEqual(filters.where.orderAmount, { [Op.gte]: '10.00' });
-    assert.equal(filters.include[1].where[Op.or].length, 1);
-    assert.equal(filters.include[1].where.purchaseStatus, status);
+    const purchase = filters.include.find((association) => association.as === 'purchase');
+    assert.equal(purchase.where[Op.or].length, 1);
+    assert.equal(purchase.where.purchaseStatus, status);
   }
   // 数据权限会附加独立 AND 条件，不能再假定提醒范围是最后一项。
   assert.equal(buildFilters({ trackingWarning: 'all' }, now).where[Op.and].length, 4);

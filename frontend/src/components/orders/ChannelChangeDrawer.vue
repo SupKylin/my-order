@@ -6,6 +6,7 @@ import { channelChangesApi } from '../../api/channel-change-tickets';
 import { canAssignChannel } from '../../utils/permissions';
 import { channelChangePurchaseFields } from '../../utils/channelChangePurchaseFields';
 import ChannelChangeSummary from './ChannelChangeSummary.vue';
+import ChannelChangeOrderDetails from './ChannelChangeOrderDetails.vue';
 import { useAuth } from '../../stores/auth';
 import { useMeta } from '../../stores/meta';
 import { fmtDate, fmtBeijingDate } from '../../utils/format';
@@ -26,11 +27,13 @@ let detailVersion = 0,
   detailRequest = 0;
 const roleLabels = { admin: '管理员', supervisor: '主管', operations: '运营', purchasing: '采购' };
 const applyBusy = ref(false),
-  targetChannels = ref([]);
+  targetChannels = ref([]),
+  targetStatus = ref('');
 watch(
   () => detail.value?.id,
   () => {
     targetChannels.value = [...(detail.value?.targetChannels || [])];
+    targetStatus.value = '';
   },
 );
 const purchaseReviewFields = [
@@ -52,15 +55,16 @@ async function applyChange() {
   applyBusy.value = true;
   try {
     await ElMessageBox.confirm(
-      `确认将采购渠道从“${ticket.beforeChannels.join(' / ') || '未分配'}”变更为“${targetChannels.value.join(' / ')}”${ticket.targetPurchase ? '，并一并更新申请中的采购信息' : ''}？采购状态及原采购成功时间将清空。`,
+      `确认将采购渠道从“${ticket.beforeChannels.join(' / ') || '未分配'}”变更为“${targetChannels.value.join(' / ')}”${ticket.targetPurchase ? '，并一并更新申请中的采购信息' : ''}？采购状态将设为“${targetStatus.value || '未填写（空值）'}”，成功时间按订单规则更新。`,
       '确认采购渠道变更',
       { type: 'warning' },
     );
     await channelChangesApi.apply(ticket.id, {
       version: ticket.version,
       targetChannels: [...targetChannels.value],
+      purchaseStatus: targetStatus.value || null,
     });
-    ElMessage.success('采购渠道已变更，采购状态已清空');
+    ElMessage.success('采购渠道和采购状态已更新');
     await loadDetail(ticket.id);
     emit('changed');
   } catch (error) {
@@ -192,6 +196,11 @@ onBeforeUnmount(() => {
       <template v-if="detail">
         <div class="ticket-summary">
           <ChannelChangeSummary :item="detail.item" />
+          <ChannelChangeOrderDetails
+            :key="detail.id"
+            :item-id="detail.item.id"
+            :revision="detail"
+          />
           <dl class="ticket-procurement">
             <div>
               <dt>变更前采购渠道</dt>
@@ -250,6 +259,17 @@ onBeforeUnmount(() => {
                   :key="channel"
                   :value="channel"
                   :label="channel"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="采购状态（确认变更时写回订单）">
+              <el-select v-model="targetStatus" placeholder="未填写（空值）" style="width: 100%">
+                <el-option label="未填写（空值）" value="" />
+                <el-option
+                  v-for="status in meta.fieldMap.purchaseStatus?.options"
+                  :key="status"
+                  :value="status"
+                  :label="status"
                 />
               </el-select>
             </el-form-item>
@@ -402,7 +422,7 @@ onBeforeUnmount(() => {
 .purchase-review td {
   padding: 6px;
   border: 1px solid var(--el-border-color-lighter);
-  text-align: left;
+  text-align: center;
   overflow-wrap: anywhere;
 }
 .ticket-summary p {

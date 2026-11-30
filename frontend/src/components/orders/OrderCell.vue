@@ -44,6 +44,7 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
     }"
   >
     <span class="mono order-number-text">{{ value ?? '—' }}</span>
+    <el-tag v-if="row.isManuallyClosed" type="danger" effect="dark" size="small">已关闭</el-tag>
     <el-tag v-if="row.isLoss" type="danger" effect="dark" size="small">亏损</el-tag>
     <span v-if="showCancellationIntent" class="cancellation-intent-badge">
       <el-tag

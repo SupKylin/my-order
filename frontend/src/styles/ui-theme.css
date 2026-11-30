@@ -115,6 +115,22 @@ body {
   padding-right: 12px;
   line-height: 22px;
 }
+/* 全系统表格统一居中，包括显式右对齐列和单元格内的弹性布局。 */
+.el-table .el-table__cell,
+.el-table .el-table__cell > .cell {
+  text-align: center;
+}
+.el-table .cell .order-number-cell,
+.el-table .cell .person-cell,
+.el-table .cell .order-row-actions,
+.el-table .cell .after-sale-row-actions,
+.el-table .cell .actions {
+  justify-content: center;
+}
+.el-table .cell .purchase-status-cell,
+.el-table .cell .remote-metric {
+  align-items: center;
+}
 .el-button,
 .el-table .el-button.is-link,
 .el-table .el-tag,

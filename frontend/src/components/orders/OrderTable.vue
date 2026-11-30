@@ -11,6 +11,7 @@ const props = defineProps({
   loading: Boolean,
   showOperations: Boolean,
   canAssign: Boolean,
+  canClose: Boolean,
   warningNow: { type: Number, required: true },
 });
 const emit = defineEmits([
@@ -22,10 +23,13 @@ const emit = defineEmits([
   'channel-change',
   'loss-mark',
   'tracking',
+  'closure',
 ]);
 const table = ref();
 const compactOperations = ref(false);
-const operationWidth = computed(() => (props.canAssign && !compactOperations.value ? 210 : 144));
+const operationWidth = computed(() =>
+  (props.canAssign || props.canClose) && !compactOperations.value ? 250 : 144,
+);
 let compactMedia;
 const updateCompactOperations = () => {
   compactOperations.value = compactMedia.matches;
@@ -43,10 +47,23 @@ const warnings = computed(() =>
 );
 const shippingRowClass = ({ row }) =>
   row.isLoss
-    ? 'loss-mark-row'
-    : warnings.value[row.id]
-      ? `shipping-row-${warnings.value[row.id]}`
-      : '';
+    ? `loss-mark-row${row.isManuallyClosed ? ' manually-closed-row' : ''}`
+    : row.isManuallyClosed
+      ? 'manually-closed-row'
+      : warnings.value[row.id]
+        ? `shipping-row-${warnings.value[row.id]}`
+        : '';
+const canSelectRow = (row) =>
+  canEditOrder(row) ||
+  Boolean(
+    props.canClose &&
+      row?.isManuallyClosed &&
+      !['WFS', 'WFSFULFILLED'].includes(
+        String(row?.fulfillmentParty ?? '')
+          .trim()
+          .toUpperCase(),
+      ),
+  );
 defineExpose({
   clearSelection: () => table.value?.clearSelection(),
   syncSelection: () => {
@@ -54,7 +71,7 @@ defineExpose({
     const current = new Map(props.rows.map((row) => [row.id, row]));
     const selected = (table.value?.getSelectionRows() || [])
       .map((row) => current.get(row.id) || row)
-      .filter(canEditOrder);
+      .filter(canSelectRow);
     table.value?.clearSelection();
     for (const row of selected) table.value.toggleRowSelection(row, true);
     emit('selection-change', table.value?.getSelectionRows() || []);
@@ -76,7 +93,7 @@ defineExpose({
       type="selection"
       width="46"
       fixed
-      :selectable="canEditOrder"
+      :selectable="canSelectRow"
       reserve-selection
     />
     <el-table-column type="expand" width="40" fixed
@@ -106,7 +123,17 @@ defineExpose({
     </el-table-column>
     <el-table-column v-if="showOperations" label="操作" fixed="right" :width="operationWidth"
       ><template #default="{ row }">
-        <div v-if="canEditOrder(row)" class="order-row-actions">
+        <div v-if="row.isManuallyClosed" class="order-row-actions">
+          <el-button
+            v-if="canClose"
+            link
+            type="primary"
+            @click="emit('closure', row, false)"
+            >重新打开</el-button
+          >
+          <el-tag v-else type="danger" effect="dark" size="small">已关闭</el-tag>
+        </div>
+        <div v-else-if="canEditOrder(row)" class="order-row-actions">
           <el-button link type="primary" @click="emit('edit', row)">编辑</el-button>
           <el-button v-if="canAssign" link type="primary" @click="emit('assign', row)"
             >分配渠道</el-button
@@ -118,6 +145,13 @@ defineExpose({
           <el-button link :type="row.isLoss ? 'info' : 'danger'" @click="emit('loss-mark', row)">
             {{ row.isLoss ? '取消亏损标记' : '标记亏损' }}
           </el-button>
+          <el-button
+            v-if="canClose && row.canCloseOrder"
+            link
+            type="danger"
+            @click="emit('closure', row, true)"
+            >关闭订单</el-button
+          >
         </div>
         <span v-else class="muted" title="由 Walmart 同步维护">WFS 只读</span>
       </template></el-table-column
