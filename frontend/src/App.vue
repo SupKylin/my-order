@@ -149,9 +149,7 @@ async function signOut() {
           </div>
           <div id="orders-topbar-warnings" v-show="route.path === '/orders'"></div>
           <div class="topbar-right">
-            <el-tag v-if="meta.environment === 'staging'" type="warning" effect="dark"
-              >测试环境 · 独立数据副本</el-tag
-            >
+            <el-tag v-if="meta.environment === 'staging'" type="warning" effect="dark">测试环境 · 独立数据副本</el-tag>
             <BusinessClocks />
             <el-button text :icon="Key" @click="showPassword = true">修改密码</el-button>
           </div>
