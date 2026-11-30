@@ -289,6 +289,7 @@ const activeAdvancedFilters = computed(
       'afterSales',
       'channelChanged',
       'isManuallyClosed',
+      'isLoss',
       'settlement',
       'startDate',
       'endDate',
@@ -807,6 +808,10 @@ async function submitStatus() {
             ><el-option label="是" value="是" /><el-option label="否" value="否" /></el-select
           ><el-select v-model="filters.isManuallyClosed" placeholder="是否关闭订单" clearable
             ><el-option label="已关闭" value="true" /><el-option label="未关闭" value="false" /></el-select
+          ><el-select v-model="filters.isLoss" aria-label="是否亏损" placeholder="是否亏损" clearable
+            ><el-option label="全部" value="" /><el-option label="是" value="true" /><el-option
+              label="否"
+              value="false" /></el-select
           ><el-select v-model="filters.settlement" placeholder="结算情况" clearable
             ><el-option label="已结算" value="已结算" /><el-option
               label="未结算"
