@@ -65,6 +65,14 @@ watch(
 const showPassword = ref(false);
 const signingOut = ref(false);
 const sidebarOpen = ref(true);
+watch(
+  () => route.path,
+  (path) => {
+    if (path === '/tracking' && window.matchMedia('(max-width: 640px)').matches)
+      sidebarOpen.value = false;
+  },
+  { immediate: true },
+);
 const managementPage = computed(
   () =>
     [

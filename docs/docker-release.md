@@ -2,6 +2,24 @@
 
 当前正式服务：`/www/wwwroot/my-order`，容器 `my-order`，数据库 `my_order`，内部端口 `3100`。本流程不修改测试系统，不清空订单或店铺，不修改账号密码。
 
+## 从服务器拉取 Git 更新正式站
+
+首次用宝塔终端的 root 账号在站点目录之外检出源码。如果已经克隆，直接进入该目录并拉取脚本。
+
+```sh
+git clone --branch master --single-branch https://github.com/SupKylin/my-order.git /opt/my-order-git
+cd /opt/my-order-git
+git pull --ff-only origin master && bash deploy/git-production.sh check
+```
+
+预检在临时容器中安装锁文件指定的依赖，构建前端并校验发布包及现有正式容器配置。需要能访问 GitHub 和 npm registry，复用正式容器的本地 Node 镜像。预检成功后，每次发布执行一条命令：
+
+```sh
+bash /opt/my-order-git/deploy/git-production.sh publish
+```
+
+命令快进拉取 `master`，从该提交的干净副本打包，再执行下文的正式站备份、迁移、切换和健康检查。发布成功后，在该版本的备份目录写入 `git-commit`；再次执行相同提交会检查当前运行镜像并跳过重复发布。查看或回退按下文操作。
+
 ## 本地打包
 
 在项目目录执行：
