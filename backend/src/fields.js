@@ -33,6 +33,7 @@ export const ROLES = {
   purchasing: '采购',
   admin: '最高权限总账号',
   supervisor: '主管',
+  externalPurchasing: '外部采购人员',
 };
 const f = (key, label, group, type = 'text', extra = {}) => ({ key, label, group, type, ...extra });
 export const fields = [

@@ -56,6 +56,7 @@ export const publicUser = (u) => ({
   username: u.username,
   displayName: u.displayName,
   role: u.role,
+  purchaseChannelId: u.purchaseChannelId ?? null,
   active: u.active,
   createdAt: u.createdAt,
 });

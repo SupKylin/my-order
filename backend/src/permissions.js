@@ -1,8 +1,9 @@
-import { Store } from './models.js';
+import { Store, Purchase, DictionaryOption, User } from './models.js';
 import { assert } from './errors.js';
 
 const common = [
   'home',
+  'external-purchase-orders',
   'orders',
   'imports',
   'templates',
@@ -13,6 +14,7 @@ const common = [
 ];
 export const rolePermissions = {
   admin: ['*'],
+  externalPurchasing: ['external-purchase-orders'],
   supervisor: [
     ...common,
     'stores',
@@ -67,7 +69,30 @@ export async function allowedStoreNames(user, transaction) {
   return new Set(stores.map((store) => store.systemStoreName));
 }
 export const NO_STORE_PERMISSION = '无该店铺订单权限，已跳过';
+export async function externalChannel(user, transaction) {
+  // 不信任浏览器或旧会话中的渠道绑定。停用/删除渠道后立即停止授权。
+  const current = await User.findByPk(user.id, { transaction });
+  assert(
+    current?.active && current.role === 'externalPurchasing',
+    '账号权限已变化，请刷新后重试',
+    403,
+  );
+  const channel =
+    current.purchaseChannelId &&
+    (await DictionaryOption.findOne({
+      where: { id: current.purchaseChannelId, kind: 'purchaseChannel', active: true },
+      transaction,
+    }));
+  assert(channel, '关联采购渠道未配置或已停用，请联系管理员', 403);
+  return channel.value;
+}
 export async function assertItemAccess(item, user, transaction) {
+  if (user?.role === 'externalPurchasing') {
+    const channel = await externalChannel(user, transaction);
+    const purchase = await Purchase.findOne({ where: { itemId: item.id }, transaction });
+    assert(purchase?.purchaseChannel?.includes(channel), '无权访问该渠道订单', 403);
+    return;
+  }
   if (user?.role !== 'operations') return;
   const store = await Store.findOne({
     where: { systemStoreName: item.shopName, ownerId: user.id },
@@ -81,6 +106,16 @@ export async function assertItemAccess(item, user, transaction) {
 /** 白名单覆盖旧接口及通用维护接口；下拉数据另走不包含账号/店铺密钥的只读接口。 */
 export function authorizeApi(req, res, next) {
   const path = req.path;
+  if (req.user.role === 'externalPurchasing') {
+    assert(
+      (req.method === 'GET' && path === '/meta') ||
+        (req.method === 'POST' && path === '/uploads/image') ||
+        /^\/external-purchase-orders(?:\/|$)/.test(path),
+      '当前账号仅可访问外部人员待采购订单',
+      403,
+    );
+    return next();
+  }
   if (['/meta', '/dashboard', '/order-owners'].includes(path) && req.method === 'GET')
     return next();
   let permission;
