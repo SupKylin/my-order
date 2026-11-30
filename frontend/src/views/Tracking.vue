@@ -8,6 +8,7 @@ import TrackingDialog from '../components/orders/TrackingDialog.vue';
 const auth = useAuth();
 const isAdmin = computed(() => auth.user?.role === 'admin');
 const tab = ref('shipments');
+const pageContainer = ref(null);
 const draft = ref('');
 const query = ref('');
 const rows = ref([]);
@@ -35,6 +36,11 @@ async function loadShipments() {
   }
 }
 
+function changePage() {
+  pageContainer.value?.scrollTo({ top: 0 });
+  loadShipments();
+}
+
 function searchShipments() {
   query.value = draft.value.trim();
   page.value = 1;
@@ -52,7 +58,7 @@ onMounted(loadShipments);
 </script>
 
 <template>
-  <div class="tracking-page">
+  <div ref="pageContainer" class="tracking-page">
     <div class="tracking-page-head">
       <div>
         <h1>物流追踪</h1>
@@ -106,11 +112,12 @@ onMounted(loadShipments);
             v-model:page-size="pageSize"
             :total="total"
             :page-sizes="[20, 50]"
+            :pager-count="5"
             layout="sizes, prev, pager, next"
-            @current-change="loadShipments"
+            @current-change="changePage"
             @size-change="
               page = 1;
-              loadShipments();
+              changePage();
             "
           />
         </div>
@@ -154,6 +161,9 @@ onMounted(loadShipments);
 
 <style scoped>
 .tracking-page {
+  height: 100%;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 22px 28px 32px;
 }
 .tracking-page-head {
@@ -241,8 +251,14 @@ onMounted(loadShipments);
     flex-basis: 100%;
   }
   .tracking-pagination {
-    justify-content: space-between;
-    gap: 4px;
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .tracking-pagination :deep(.el-pagination) {
+    max-width: 100%;
+    flex-wrap: wrap;
+    row-gap: 8px;
   }
 }
 </style>
