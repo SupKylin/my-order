@@ -240,3 +240,42 @@ test('注册可指定承运商，重复注册不报失败，未注册与等待�
   await Purchase.update({ trackingNumber: 'BAD NUMBER' }, { where: { itemId: item.id } });
   assert.equal((await request(path, 'GET', null, admin)).status, 400);
 });
+
+test('承运商随内部单号保存，区分注册推测、多承运商和更换单号', async () => {
+  const admin = await login('admin');
+  const number = 'CARRIER-TEST';
+  await Purchase.update({ trackingNumber: number }, { where: { itemId: item.id } });
+  let accepted = { number, carrier: 100003, origin: 3 };
+  let count = 0;
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).startsWith('https://api.17track.net/')) return originalFetch(url, options);
+    count++;
+    return new Response(JSON.stringify({ code: 0, data: { accepted: [accepted], rejected: [] } }));
+  };
+  const path = `/api/orders/${item.id}/tracking`;
+  const list = (q) => request('/api/orders/tracking-items?q=' + q, 'GET', null, admin);
+  assert.equal((await list(number)).data.rows[0].carrierName, null);
+  assert.equal(
+    (await request(path + '/register', 'POST', {}, admin)).data.carrierName,
+    '联邦快递（FedEx）（推测）',
+  );
+  accepted = { number, carrier: 100003, track_info: null };
+  assert.equal(
+    (await request(path, 'GET', null, admin)).data.carrierName,
+    '联邦快递（FedEx）（推测）',
+  );
+  accepted.track_info = {
+    tracking: {
+      providers: [
+        { provider: { key: 100002, name: 'UPS' } },
+        { provider: { key: 100002, name: 'UPS' } },
+        { provider: { key: 99999999, name: 'Test Carrier' } },
+      ],
+    },
+  };
+  assert.equal((await request(path, 'GET', null, admin)).data.carrierName, 'UPS / Test Carrier');
+  assert.equal((await list(number)).data.rows[0].carrierName, 'UPS / Test Carrier');
+  await Purchase.update({ trackingNumber: 'REPLACED-TEST' }, { where: { itemId: item.id } });
+  assert.equal((await list('REPLACED-TEST')).data.rows[0].carrierName, null);
+  assert.equal(count, 3);
+});

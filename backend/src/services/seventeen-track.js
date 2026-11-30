@@ -2,7 +2,29 @@ import { config } from '../config.js';
 import { AppError, assert } from '../errors.js';
 import { getItem } from './orders.js';
 import { Op, col, fn, where as sqlWhere } from 'sequelize';
-import { Order, OrderItem, Purchase, Store } from '../models.js';
+import { createRequire } from 'node:module';
+import { Order, OrderItem, Purchase, Store, TrackingCarrier } from '../models.js';
+
+const carrierNames = createRequire(import.meta.url)('../assets/seventeen-track-carriers.json');
+
+function carrierLabel(record) {
+  if (!record) return null;
+  const carriers = record.providers?.length
+    ? record.providers
+    : record.registeredCode
+      ? [{ code: record.registeredCode }]
+      : [];
+  const names = carriers.map(({ code, name }) => {
+    const label = carrierNames[code] || name || `承运商编码 ${code}`;
+    return record.estimated && code === record.registeredCode ? `${label}（推测）` : label;
+  });
+  return [...new Set(names)].join(' / ') || null;
+}
+
+async function rememberCarrier(trackNo, changes) {
+  if (changes) await TrackingCarrier.upsert({ trackingNumber: trackNo, ...changes });
+  return carrierLabel(await TrackingCarrier.findByPk(trackNo));
+}
 
 const baseUrl = 'https://api.17track.net/track/v2.4';
 const text = (value) => (typeof value === 'string' ? value.slice(0, 1000) : null);
@@ -149,11 +171,25 @@ export async function getTracking(itemId, user, options) {
       const error = trackingError(entry.error);
       return { error: { code: error.code, msg: error.message } };
     });
-  const shipments = data.accepted.filter((entry) => entry?.number === trackNo).map(publicShipment);
+  const accepted = data.accepted.filter((entry) => entry?.number === trackNo);
+  const shipments = accepted.map(publicShipment);
+  const providers = accepted.flatMap((entry) => {
+    const list = entry.track_info?.tracking?.providers;
+    const named = (Array.isArray(list) ? list : [])
+      .map((p) => ({
+        code: Number.isSafeInteger(p?.provider?.key) && p.provider.key > 0 ? p.provider.key : null,
+        name: text(p?.provider?.name)?.trim() || null,
+      }))
+      .filter((p) => p.name || p.code);
+    if (!named.length && Number.isSafeInteger(entry.carrier) && entry.carrier > 0)
+      return [{ code: entry.carrier }];
+    return named;
+  });
   assert(shipments.length || rejected.length, '17TRACK 未返回该运单的处理结果，请稍后重试', 502);
   return {
     trackNo,
     shipments,
+    carrierName: await rememberCarrier(trackNo, providers.length ? { providers } : null),
     rejected,
     canRegister: !shipments.length && rejected.some((entry) => entry.error.code === -18019902),
   };
@@ -173,12 +209,23 @@ export async function registerTracking(itemId, user, options = {}) {
   );
   const rejection = data.rejected.find((entry) => entry?.number === trackNo);
   const alreadyRegistered = rejection?.error?.code === -18019901;
-  const accepted = data.accepted.some((entry) => entry?.number === trackNo) || alreadyRegistered;
+  const registration = data.accepted.find((entry) => entry?.number === trackNo);
+  const accepted = Boolean(registration) || alreadyRegistered;
   assert(accepted || rejection, '17TRACK 未返回该运单的注册结果，请稍后重试', 502);
   return {
     trackNo,
     accepted,
     alreadyRegistered,
+    carrierName: await rememberCarrier(
+      trackNo,
+      Number.isSafeInteger(registration?.carrier) && registration.carrier > 0
+        ? {
+            registeredCode: registration.carrier,
+            estimated: registration.origin === 3,
+            providers: null,
+          }
+        : null,
+    ),
     rejection: accepted ? null : trackingError(rejection.error),
   };
 }
@@ -233,6 +280,11 @@ export async function listTrackingItems(query, user) {
     distinct: true,
     subQuery: false,
   });
+  const numbers = [...new Set(result.rows.map((item) => item.purchase.trackingNumber.trim()))];
+  const records = numbers.length
+    ? await TrackingCarrier.findAll({ where: { trackingNumber: numbers } })
+    : [];
+  const byNumber = new Map(records.map((record) => [record.trackingNumber, carrierLabel(record)]));
   return {
     rows: result.rows.map((item) => ({
       id: item.id,
@@ -242,6 +294,7 @@ export async function listTrackingItems(query, user) {
       productName: item.productName,
       orderDate: item.orderDate,
       trackingNumber: item.purchase.trackingNumber,
+      carrierName: byNumber.get(item.purchase.trackingNumber.trim()) || null,
     })),
     total: result.count,
     page,

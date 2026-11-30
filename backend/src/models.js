@@ -112,6 +112,18 @@ export const OrderItem = db.define(
     ],
   },
 );
+// 与运单号关联；采购更换单号后不会沿用旧单的承运商。
+export const TrackingCarrier = db.define(
+  'TrackingCarrier',
+  {
+    trackingNumber: { type: DataTypes.STRING(50), primaryKey: true },
+    registeredCode: DataTypes.INTEGER.UNSIGNED,
+    estimated: DataTypes.BOOLEAN,
+    providers: DataTypes.JSON,
+  },
+  { tableName: 'tracking_carriers' },
+);
+
 export const Purchase = db.define(
   'Purchase',
   {

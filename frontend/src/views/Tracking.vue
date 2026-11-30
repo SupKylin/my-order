@@ -54,6 +54,11 @@ function resetShipments() {
   loadShipments();
 }
 
+function updateCarrier({ trackNo, carrierName }) {
+  for (const row of rows.value)
+    if (row.trackingNumber.trim() === trackNo) row.carrierName = carrierName;
+}
+
 onMounted(loadShipments);
 </script>
 
@@ -89,6 +94,9 @@ onMounted(loadShipments);
             <template #default="{ row }">
               <span class="tracking-number">{{ row.trackingNumber }}</span>
             </template>
+          </el-table-column>
+          <el-table-column label="物流公司" min-width="155" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.carrierName || '待识别' }}</template>
           </el-table-column>
           <el-table-column label="订单号" prop="orderNumber" min-width="170" />
           <el-table-column label="店铺" prop="shopName" min-width="130" />
@@ -155,7 +163,12 @@ onMounted(loadShipments);
         </div>
       </el-tab-pane>
     </el-tabs>
-    <TrackingDialog v-if="selected" :item="selected" @close="selected = null" />
+    <TrackingDialog
+      v-if="selected"
+      :item="selected"
+      @carrier="updateCarrier"
+      @close="selected = null"
+    />
   </div>
 </template>
 

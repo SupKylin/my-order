@@ -5,13 +5,19 @@ import { ElMessage } from 'element-plus';
 import { orderApi } from '../../api/orders';
 
 const props = defineProps({ item: { type: Object, required: true } });
-const emit = defineEmits(['close']);
+const emit = defineEmits(['close', 'carrier']);
 const loading = ref(false);
 const registering = ref(false);
 const result = ref(null);
 const error = ref('');
 const registrationError = ref('');
 const carrier = ref('');
+const carrierName = ref(props.item.carrierName || '');
+function showCarrier(result) {
+  if (!result.carrierName) return;
+  carrierName.value = result.carrierName;
+  emit('carrier', result);
+}
 const shipments = computed(() => result.value?.shipments || []);
 const statusLabels = {
   NotFound: '暂无物流信息',
@@ -31,6 +37,7 @@ async function load() {
   error.value = '';
   try {
     result.value = await orderApi.tracking(props.item.id);
+    showCarrier(result.value);
   } catch (cause) {
     result.value = null;
     error.value = cause.response?.data?.message || '物流信息查询失败';
@@ -57,6 +64,7 @@ async function register() {
       props.item.id,
       carrierCode ? { carrier: Number(carrierCode) } : {},
     );
+    showCarrier(registration);
     if (registration.accepted) {
       ElMessage.success(
         registration.alreadyRegistered
@@ -87,6 +95,7 @@ onMounted(load);
       <div>
         <div class="muted">内部物流单号</div>
         <strong class="mono">{{ result?.trackNo || item.trackingNumber }}</strong>
+        <div>物流公司：{{ carrierName || '待识别' }}</div>
       </div>
       <el-button :icon="Refresh" :loading="loading" :disabled="registering" @click="load"
         >刷新</el-button
@@ -103,10 +112,11 @@ onMounted(load);
         >
           <div class="tracking-status">
             <el-tag type="primary">{{ statusText(shipment.transitStatus) }}</el-tag>
-            <span>{{
-              shipment.localLogisticsInfo?.courierNameCN ||
+            <span v-if="shipments.length > 1">{{
               shipment.localLogisticsInfo?.courierNameEN ||
-              '承运商识别中'
+              (shipment.localLogisticsInfo?.courierCode
+                ? '承运商编码 ' + shipment.localLogisticsInfo.courierCode
+                : '待识别')
             }}</span>
           </div>
           <div v-if="shipment.lastTrackingTime" class="muted">
