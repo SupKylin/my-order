@@ -35,6 +35,9 @@ const OrderColumnSettings = defineAsyncComponent(
   () => import('../components/orders/OrderColumnSettings.vue'),
 );
 const OrderEditor = defineAsyncComponent(() => import('../components/OrderEditor.vue'));
+const TrackingDialog = defineAsyncComponent(
+  () => import('../components/orders/TrackingDialog.vue'),
+);
 const AfterSaleDrawer = defineAsyncComponent(
   () => import('../components/orders/AfterSaleDrawer.vue'),
 );
@@ -110,6 +113,7 @@ const closureAllowed = computed(() => canCloseOrders(auth.user?.role));
 const notesAllowed = computed(() => canEditPurchaseNotes(auth.user?.role));
 const closureBusy = ref(false);
 const afterSaleItem = ref(null);
+const trackingItem = ref(null);
 const channelChangeItem = ref(null),
   channelChangeTicketId = ref(null);
 provide('openChannelChange', (ticket) => {
@@ -474,20 +478,13 @@ async function submitStatus() {
     <Teleport to="#orders-topbar-warnings" defer>
       <div class="shipping-legend">
         <strong>发货预警：</strong>
-        <span class="shipping-badge shipping-yellow"
-          >黄色≤48小时（{{ shippingCounts.yellow }} 条）</span
-        >
+        <span class="shipping-badge shipping-yellow">黄色≤48小时（{{ shippingCounts.yellow }} 条）</span>
         <span>·</span>
-        <span class="shipping-badge shipping-orange"
-          >橙色≤24小时（{{ shippingCounts.orange }} 条）</span
-        >
+        <span class="shipping-badge shipping-orange">橙色≤24小时（{{ shippingCounts.orange }} 条）</span>
         <span>·</span>
         <span class="shipping-badge shipping-red">红色=已逾期（{{ shippingCounts.red }} 条）</span>
-        <span
-          class="muted shipping-legend-note"
-          title="仅统计当前筛选中平台订单状态为已确认的明细，以平台发货日期后一天 15:00（北京时间）为截止时间"
-          >仅已确认订单，以平台发货日期后一天 15:00（北京时间）为截止时间</span
-        >
+        <span class="muted shipping-legend-note"
+          title="仅统计当前筛选中平台订单状态为已确认的明细，以平台发货日期后一天 15:00（北京时间）为截止时间">仅已确认订单，以平台发货日期后一天 15:00（北京时间）为截止时间</span>
       </div>
     </Teleport>
     <div v-if="exportBusy" role="status" aria-live="polite" class="muted">{{ exportMessage }}</div>
@@ -497,357 +494,141 @@ async function submitStatus() {
           <h2>
             订单商品明细<span class="count-label">{{ total }} 条</span>
           </h2>
-          <el-button
-            type="primary"
-            class="advanced-filter-toggle"
-            :icon="advancedFiltersOpen ? ArrowUp : ArrowDown"
-            :aria-expanded="advancedFiltersOpen"
-            @click="advancedFiltersOpen = !advancedFiltersOpen"
-            >{{ advancedFiltersOpen ? '收起筛选' : '更多筛选'
-            }}{{ activeAdvancedFilters ? ` (${activeAdvancedFilters})` : '' }}</el-button
-          >
+          <el-button type="primary" class="advanced-filter-toggle" :icon="advancedFiltersOpen ? ArrowUp : ArrowDown"
+            :aria-expanded="advancedFiltersOpen" @click="advancedFiltersOpen = !advancedFiltersOpen">{{
+              advancedFiltersOpen ? '收起筛选' : '更多筛选'
+            }}{{ activeAdvancedFilters ? ` (${activeAdvancedFilters})` : '' }}</el-button>
         </div>
         <div class="button-row">
-          <el-button
-            type="primary"
-            plain
-            :icon="EditPen"
-            :aria-expanded="operationsOpen"
-            @click="operationsOpen = !operationsOpen"
-            >{{ operationsOpen ? '收起操作' : '展开操作' }}</el-button
-          >
-          <el-button :icon="Setting" :loading="columnsOpening" @click="openColumnDialog"
-            >表头设置</el-button
-          ><el-button :icon="Refresh" :loading="loading" @click="refresh">刷新</el-button>
+          <el-button type="primary" plain :icon="EditPen" :aria-expanded="operationsOpen"
+            @click="operationsOpen = !operationsOpen">{{ operationsOpen ? '收起操作' : '展开操作' }}</el-button>
+          <el-button :icon="Setting" :loading="columnsOpening" @click="openColumnDialog">表头设置</el-button><el-button
+            :icon="Refresh" :loading="loading" @click="refresh">刷新</el-button>
           <!-- 订单统一由 Walmart API 接入，保留人工新增入口代码。
           <el-button :icon="Plus" @click="edit(null)">新增明细</el-button>
           -->
-          <el-button
-            v-if="assignmentAllowed"
-            :icon="User"
-            :loading="opening"
-            :disabled="!selected.length || loading"
-            @click="openAssign()"
-            >批量分配采购渠道</el-button
-          >
-          <el-button
-            v-if="procurementAllowed"
-            :icon="EditPen"
-            :loading="statusOpening"
+          <el-button v-if="assignmentAllowed" :icon="User" :loading="opening" :disabled="!selected.length || loading"
+            @click="openAssign()">批量分配采购渠道</el-button>
+          <el-button v-if="procurementAllowed" :icon="EditPen" :loading="statusOpening"
             :disabled="!selected.length || loading || statusBusy"
-            @click="openStatusDialog('purchaseStatus')"
-            >批量更改采购状态</el-button
-          >
-          <el-button
-            v-if="closureAllowed"
-            type="danger"
-            plain
-            :loading="closureBusy"
+            @click="openStatusDialog('purchaseStatus')">批量更改采购状态</el-button>
+          <el-button v-if="closureAllowed" type="danger" plain :loading="closureBusy"
             :disabled="!selected.some((row) => !row.isManuallyClosed) || loading"
-            @click="batchOrderClosure(true)"
-            >批量关闭订单</el-button
-          >
-          <el-button
-            v-if="closureAllowed"
-            :loading="closureBusy"
+            @click="batchOrderClosure(true)">批量关闭订单</el-button>
+          <el-button v-if="closureAllowed" :loading="closureBusy"
             :disabled="!selected.some((row) => row.isManuallyClosed) || loading"
-            @click="batchOrderClosure(false)"
-            >批量打开订单</el-button
-          >
+            @click="batchOrderClosure(false)">批量打开订单</el-button>
           <!-- 保留 Excel 订单导入代码，暂不开放入口。
           <el-button type="primary" :icon="Upload" @click="router.push('/imports/new')">导入订单</el-button>
           -->
-          <el-button
-            v-if="notesAllowed"
-            :icon="EditPen"
-            :disabled="!selected.length || loading"
-            @click="openFollowupDialog"
-            >批量修改跟单备注</el-button
-          >
-          <el-button :icon="Download" :loading="exportBusy" @click="exportOrderRows()"
-            >导出订单</el-button
-          >
-          <el-button
-            type="danger"
-            plain
-            :disabled="!selected.length || loading"
-            @click="openLossMark(selected, true)"
-            >批量标记亏损</el-button
-          >
-          <el-button :disabled="!selected.length || loading" @click="openLossMark(selected, false)"
-            >批量取消亏损标记</el-button
-          >
-          <el-button :icon="Download" :loading="exportBusy" @click="exportOrderRows(true)"
-            >导出数据填写采购信息</el-button
-          >
+          <el-button v-if="notesAllowed" :icon="EditPen" :disabled="!selected.length || loading"
+            @click="openFollowupDialog">批量修改跟单备注</el-button>
+          <el-button :icon="Download" :loading="exportBusy" @click="exportOrderRows()">导出订单</el-button>
+          <el-button type="danger" plain :disabled="!selected.length || loading"
+            @click="openLossMark(selected, true)">批量标记亏损</el-button>
+          <el-button :disabled="!selected.length || loading" @click="openLossMark(selected, false)">批量取消亏损标记</el-button>
+          <el-button :icon="Download" :loading="exportBusy" @click="exportOrderRows(true)">导出数据填写采购信息</el-button>
         </div>
       </div>
       <div class="orders-filters">
         <div class="filter-bar">
-          <el-input
-            v-model="filters.q"
-            :prefix-icon="Search"
-            clearable
-            placeholder="搜索订单号、WalmartSku、采购Sku、商品或物流单号"
-            class="search-input"
-          /><el-button :icon="Search" @click="openBatchOrderDialog"
-            >批量订单号{{ batchOrderCount ? ` (${batchOrderCount})` : '' }}</el-button
-          ><el-select
-            v-model="filters.shopNames"
-            placeholder="全部店铺"
-            aria-label="店铺多选筛选"
-            clearable
-            filterable
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
-            ><el-option
-              v-for="shop in stats.shops"
-              :key="shop"
+          <el-input v-model="filters.q" :prefix-icon="Search" clearable placeholder="搜索订单号、WalmartSku、采购Sku、商品或物流单号"
+            class="search-input" /><el-button :icon="Search" @click="openBatchOrderDialog">批量订单号{{ batchOrderCount ? `
+            (${batchOrderCount})` : '' }}</el-button><el-select v-model="filters.shopNames" placeholder="全部店铺"
+            aria-label="店铺多选筛选" clearable filterable multiple collapse-tags collapse-tags-tooltip><el-option
+              v-for="shop in stats.shops" :key="shop"
               :label="`${shop}${stats.thirdPartyShops?.includes(shop) ? '（三方）' : ''}`"
-              :value="shop" /></el-select
-          ><el-select
-            v-model="filters.purchaseStatus"
-            aria-label="采购状态筛选"
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
-            placeholder="采购状态"
-            clearable
-            ><el-option label="未填写（空值）" :value="true" /><el-option
-              v-for="status in meta.fieldMap.purchaseStatus?.options"
-              :key="status"
-              :label="status"
-              :value="status" /></el-select
-          ><el-select v-model="filters.storeOwnerId" placeholder="店铺所属账号" clearable filterable
-            ><el-option label="未绑定" value="unbound" /><el-option
-              v-for="user in users"
-              :key="user.id"
-              :label="`${user.username} · ${user.displayName}`"
-              :value="user.id"
-          /></el-select>
+              :value="shop" /></el-select><el-select v-model="filters.purchaseStatus" aria-label="采购状态筛选" multiple
+            collapse-tags collapse-tags-tooltip placeholder="采购状态" clearable><el-option label="未填写（空值）"
+              :value="true" /><el-option v-for="status in meta.fieldMap.purchaseStatus?.options" :key="status"
+              :label="status" :value="status" /></el-select><el-select v-model="filters.storeOwnerId"
+            placeholder="店铺所属账号" clearable filterable><el-option label="未绑定" value="unbound" /><el-option
+              v-for="user in users" :key="user.id" :label="`${user.username} · ${user.displayName}`"
+              :value="user.id" /></el-select>
         </div>
         <div v-show="advancedFiltersOpen" class="filter-bar filter-secondary">
-          <el-select
-            v-model="filters.purchasePlatforms"
-            placeholder="采购平台"
-            aria-label="采购平台筛选"
-            multiple
-            clearable
-            filterable
-            collapse-tags
-            collapse-tags-tooltip
-          >
-            <el-option
-              v-for="option in meta.fieldMap.purchasePlatform?.options"
-              :key="option"
-              :label="option"
-              :value="option"
-            />
+          <el-select v-model="filters.purchasePlatforms" placeholder="采购平台" aria-label="采购平台筛选" multiple clearable
+            filterable collapse-tags collapse-tags-tooltip>
+            <el-option v-for="option in meta.fieldMap.purchasePlatform?.options" :key="option" :label="option"
+              :value="option" />
           </el-select>
-          <el-select
-            v-model="filters.reviewStatus"
-            placeholder="审核状态"
-            aria-label="审核状态筛选"
-            clearable
-          >
+          <el-select v-model="filters.reviewStatus" placeholder="审核状态" aria-label="审核状态筛选" clearable>
             <el-option label="已审核" value="已审核" />
             <el-option label="未审核" value="empty" />
             <el-option label="不可分配" value="不可分配" />
           </el-select>
-          <el-select
-            v-model="filters.supplierAssignmentStatus"
-            placeholder="分配供应商状态"
-            aria-label="分配供应商状态筛选"
-            clearable
-          >
+          <el-select v-model="filters.supplierAssignmentStatus" placeholder="分配供应商状态" aria-label="分配供应商状态筛选" clearable>
             <el-option label="已分配" value="已分配" />
             <el-option label="未分配" value="empty" />
             <el-option label="不可分配" value="不可分配" />
           </el-select>
-          <el-select
-            v-model="filters.fulfillmentParty"
-            placeholder="履约方"
-            aria-label="履约方筛选"
-            clearable
-          >
+          <el-select v-model="filters.fulfillmentParty" placeholder="履约方" aria-label="履约方筛选" clearable>
             <el-option label="WFS" value="WFS" />
             <el-option label="卖家履约（SellerFulfilled）" value="SellerFulfilled" />
             <el-option label="第三方履约（3PLFulfilled）" value="3PLFulfilled" />
           </el-select>
-          <el-select
-            v-model="filters.shippingMode"
-            placeholder="发货模式"
-            aria-label="发货模式筛选"
-            clearable
-          >
-            <el-option
-              v-for="option in meta.fieldMap.shippingMode?.options"
-              :key="option"
-              :label="option"
-              :value="option"
-            />
+          <el-select v-model="filters.shippingMode" placeholder="发货模式" aria-label="发货模式筛选" clearable>
+            <el-option v-for="option in meta.fieldMap.shippingMode?.options" :key="option" :label="option"
+              :value="option" />
           </el-select>
-          <el-select
-            v-model="filters.trackingWarning"
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
-            placeholder="未出跟踪号"
-            aria-label="未出跟踪号筛选"
-            clearable
-          >
+          <el-select v-model="filters.trackingWarning" multiple collapse-tags collapse-tags-tooltip placeholder="未出跟踪号"
+            aria-label="未出跟踪号筛选" clearable>
             <el-option label="未出跟踪号（全部）" value="all" />
             <el-option label="待填单号（不足24小时）" value="waiting" />
             <el-option label="黄色提醒（24至48小时）" value="yellow" />
             <el-option label="强制处理（满48小时）" value="red" />
           </el-select>
-          <el-select
-            v-model="filters.shippingWarning"
-            placeholder="全部发货预警"
-            aria-label="发货预警筛选"
-            class="shipping-warning-filter"
-            clearable
-          >
+          <el-select v-model="filters.shippingWarning" placeholder="全部发货预警" aria-label="发货预警筛选"
+            class="shipping-warning-filter" clearable>
             <el-option label="24小时内发货（橙色）" value="orange" />
             <el-option label="已逾期（红色）" value="red" />
           </el-select>
-          <el-select
-            v-model="filters.priceFactorLevel"
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
-            placeholder="价格系数等级"
-            aria-label="价格系数等级"
-            clearable
-          >
+          <el-select v-model="filters.priceFactorLevel" multiple collapse-tags collapse-tags-tooltip
+            placeholder="价格系数等级" aria-label="价格系数等级" clearable>
             <el-option label="低（< 0.8）" value="low" />
             <el-option label="平（0.8 ≤ 系数 < 0.85）" value="medium" />
             <el-option label="高（≥ 0.85）" value="high" />
           </el-select>
-          <el-select
-            v-model="filters.purchaseChannel"
-            placeholder="采购渠道"
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
-            clearable
-            filterable
-          >
+          <el-select v-model="filters.purchaseChannel" placeholder="采购渠道" multiple collapse-tags collapse-tags-tooltip
+            clearable filterable>
             <el-option label="未分配" :value="true" />
-            <el-option
-              v-for="channel in meta.fieldMap.purchaseChannel?.options"
-              :key="channel"
-              :label="channel"
-              :value="channel"
-            />
+            <el-option v-for="channel in meta.fieldMap.purchaseChannel?.options" :key="channel" :label="channel"
+              :value="channel" />
           </el-select>
-          <el-select
-            v-model="filters.platformOrderStatus"
-            placeholder="平台订单状态"
-            aria-label="平台订单状态筛选"
-            clearable
-          >
-            <el-option
-              v-for="status in ['待确认', '已确认', '已发货', '已取消', '已送达']"
-              :key="status"
-              :label="status"
-              :value="status"
-            />
+          <el-select v-model="filters.platformOrderStatus" placeholder="平台订单状态" aria-label="平台订单状态筛选" clearable>
+            <el-option v-for="status in ['待确认', '已确认', '已发货', '已取消', '已送达']" :key="status" :label="status"
+              :value="status" />
           </el-select>
-          <el-select
-            v-model="filters.returnStatuses"
-            placeholder="退货退款状态"
-            aria-label="退货退款状态筛选"
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
-            clearable
-          >
-            <el-option
-              v-for="status in ['申请中', '退款处理中', '已退款', '已取消', '状态待核实']"
-              :key="status"
-              :label="status"
-              :value="status"
-            />
+          <el-select v-model="filters.returnStatuses" placeholder="退货退款状态" aria-label="退货退款状态筛选" multiple collapse-tags
+            collapse-tags-tooltip clearable>
+            <el-option v-for="status in ['申请中', '退款处理中', '已退款', '已取消', '状态待核实']" :key="status" :label="status"
+              :value="status" />
           </el-select>
-          <el-select
-            v-model="filters.cancellationIntent"
-            placeholder="客户取消申请"
-            aria-label="客户取消申请筛选"
-            clearable
-          >
+          <el-select v-model="filters.cancellationIntent" placeholder="客户取消申请" aria-label="客户取消申请筛选" clearable>
             <el-option label="客户申请取消" value="requested" />
             <el-option label="无取消申请提示" value="not_requested" />
           </el-select>
-          <el-select
-            v-model="filters.orderStatus"
-            aria-label="运营订单状态筛选"
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
-            placeholder="运营订单状态"
-            clearable
-            ><el-option
-              v-for="status in meta.fieldMap.orderStatus?.options"
-              :key="status"
-              :label="status"
-              :value="status" /></el-select
-          ><el-select v-model="filters.allocatable" placeholder="是否可分配" clearable
-            ><el-option label="是" value="是" /><el-option label="否" value="否" /><el-option
-              label="未分配"
-              value="empty" /></el-select
-          ><el-select v-model="filters.afterSales" placeholder="是否采购售后" clearable
-            ><el-option label="是" value="是" /><el-option label="否" value="否" /></el-select
-          ><el-select v-model="filters.channelChanged" placeholder="是否渠道变更" clearable
-            ><el-option label="是" value="是" /><el-option label="否" value="否" /></el-select
-          ><el-select v-model="filters.isManuallyClosed" placeholder="是否关闭订单" clearable
-            ><el-option label="已关闭" value="true" /><el-option label="未关闭" value="false" /></el-select
-          ><el-select v-model="filters.settlement" placeholder="结算情况" clearable
-            ><el-option label="已结算" value="已结算" /><el-option
-              label="未结算"
-              value="未结算" /></el-select
-          ><BusinessDatePicker
-            ref="orderDatePicker"
-            policy="orderDate"
-            v-model="dates"
-            type="daterange"
-            value-format="YYYY-MM-DD"
-            start-placeholder="出单开始日期"
-            end-placeholder="出单结束日期"
-            range-separator="至"
-          /><BusinessDatePicker
-            ref="shipDatePicker"
-            v-model="shipDates"
-            type="daterange"
-            value-format="YYYY-MM-DD"
-            start-placeholder="平台发货开始日期"
-            end-placeholder="平台发货结束日期"
-            range-separator="至"
-          />
-          <BusinessDatePicker
-            ref="deliveryDatePicker"
-            v-model="deliveryDates"
-            type="daterange"
-            value-format="YYYY-MM-DD"
-            start-placeholder="平台到货开始日期"
-            end-placeholder="平台到货结束日期"
-            range-separator="至"
-            aria-label="平台到货日期区间"
-            clearable
-          />
-          <BusinessDatePicker
-            ref="assignmentDatePicker"
-            policy="recordDate"
-            v-model="purchaseAssignedDates"
-            type="daterange"
-            value-format="YYYY-MM-DD"
-            start-placeholder="采购分配开始日期"
-            end-placeholder="采购分配结束日期"
-            range-separator="至"
-            aria-label="采购分配日期区间（北京时间）"
-            clearable
-          />
+          <el-select v-model="filters.orderStatus" aria-label="运营订单状态筛选" multiple collapse-tags collapse-tags-tooltip
+            placeholder="运营订单状态" clearable><el-option v-for="status in meta.fieldMap.orderStatus?.options" :key="status"
+              :label="status" :value="status" /></el-select><el-select v-model="filters.allocatable" placeholder="是否可分配"
+            clearable><el-option label="是" value="是" /><el-option label="否" value="否" /><el-option label="未分配"
+              value="empty" /></el-select><el-select v-model="filters.afterSales" placeholder="是否采购售后"
+            clearable><el-option label="是" value="是" /><el-option label="否" value="否" /></el-select><el-select
+            v-model="filters.channelChanged" placeholder="是否渠道变更" clearable><el-option label="是" value="是" /><el-option
+              label="否" value="否" /></el-select><el-select v-model="filters.isManuallyClosed" placeholder="是否关闭订单"
+            clearable><el-option label="已关闭" value="true" /><el-option label="未关闭"
+              value="false" /></el-select><el-select v-model="filters.settlement" placeholder="结算情况"
+            clearable><el-option label="已结算" value="已结算" /><el-option label="未结算" value="未结算" /></el-select>
+          <BusinessDatePicker ref="orderDatePicker" policy="orderDate" v-model="dates" type="daterange"
+            value-format="YYYY-MM-DD" start-placeholder="出单开始日期" end-placeholder="出单结束日期" range-separator="至" />
+          <BusinessDatePicker ref="shipDatePicker" v-model="shipDates" type="daterange" value-format="YYYY-MM-DD"
+            start-placeholder="平台发货开始日期" end-placeholder="平台发货结束日期" range-separator="至" />
+          <BusinessDatePicker ref="deliveryDatePicker" v-model="deliveryDates" type="daterange"
+            value-format="YYYY-MM-DD" start-placeholder="平台到货开始日期" end-placeholder="平台到货结束日期" range-separator="至"
+            aria-label="平台到货日期区间" clearable />
+          <BusinessDatePicker ref="assignmentDatePicker" policy="recordDate" v-model="purchaseAssignedDates"
+            type="daterange" value-format="YYYY-MM-DD" start-placeholder="采购分配开始日期" end-placeholder="采购分配结束日期"
+            range-separator="至" aria-label="采购分配日期区间（北京时间）" clearable />
         </div>
         <div v-show="advancedFiltersOpen" class="filter-bar filter-price">
           <el-select v-model="filters.priceType" aria-label="价格类型">
@@ -856,207 +637,82 @@ async function submitStatus() {
             <el-option label="采购限价" value="purchaseLimit" />
           </el-select>
           <div class="price-range-inputs">
-            <el-input
-              v-model="filters.minPrice"
-              aria-label="最低价格"
-              inputmode="decimal"
-              clearable
-              placeholder="最低价格"
-            />
+            <el-input v-model="filters.minPrice" aria-label="最低价格" inputmode="decimal" clearable placeholder="最低价格" />
             <span class="price-range-separator">至</span>
-            <el-input
-              v-model="filters.maxPrice"
-              aria-label="最高价格"
-              inputmode="decimal"
-              clearable
-              placeholder="最高价格"
-            />
+            <el-input v-model="filters.maxPrice" aria-label="最高价格" inputmode="decimal" clearable placeholder="最高价格" />
           </div>
         </div>
         <div class="filter-actions">
-          <el-button type="primary" plain :icon="Search" :loading="loading" @click="search"
-            >查询</el-button
-          >
+          <el-button type="primary" plain :icon="Search" :loading="loading" @click="search">查询</el-button>
           <el-button text :disabled="loading" @click="reset">重置</el-button>
-          <el-button text type="primary" @click="filters.storeOwnerId = auth.user.id"
-            >只看我的店铺</el-button
-          >
+          <el-button text type="primary" @click="filters.storeOwnerId = auth.user.id">只看我的店铺</el-button>
         </div>
       </div>
       <div v-if="selected.length" class="selection-bar">
-        <span
-          >已跨页选中 <strong>{{ selected.length }}</strong> 条商品明细</span
-        ><el-button
-          v-if="assignmentAllowed"
-          type="primary"
-          size="small"
-          :icon="User"
-          :loading="opening"
-          @click="openAssign()"
-          >批量分配采购渠道</el-button
-        ><el-button
-          v-if="procurementAllowed"
-          size="small"
-          :icon="EditPen"
-          :loading="statusOpening"
-          :disabled="loading || statusBusy"
-          @click="openStatusDialog('purchaseStatus')"
-          >批量更改采购状态</el-button
-        ><el-button
-          size="small"
-          :icon="EditPen"
-          :loading="statusOpening"
-          :disabled="loading || statusBusy"
-          @click="openStatusDialog('orderStatus')"
-          >批量更改运营订单状态</el-button
-        ><el-button size="small" :icon="CopyDocument" @click="copyTrackingNumbers"
-          >复制物流单号</el-button
-        ><el-button
-          v-if="notesAllowed"
-          size="small"
-          :icon="EditPen"
-          :disabled="loading"
-          @click="openFollowupDialog"
-          >批量修改跟单备注</el-button
-        ><el-button text size="small" @click="table.clearSelection()">取消选择</el-button>
+        <span>已跨页选中 <strong>{{ selected.length }}</strong> 条商品明细</span><el-button v-if="assignmentAllowed"
+          type="primary" size="small" :icon="User" :loading="opening"
+          @click="openAssign()">批量分配采购渠道</el-button><el-button v-if="procurementAllowed" size="small" :icon="EditPen"
+          :loading="statusOpening" :disabled="loading || statusBusy"
+          @click="openStatusDialog('purchaseStatus')">批量更改采购状态</el-button><el-button size="small" :icon="EditPen"
+          :loading="statusOpening" :disabled="loading || statusBusy"
+          @click="openStatusDialog('orderStatus')">批量更改运营订单状态</el-button><el-button size="small" :icon="CopyDocument"
+          @click="copyTrackingNumbers">复制物流单号</el-button><el-button v-if="notesAllowed" size="small" :icon="EditPen"
+          :disabled="loading" @click="openFollowupDialog">批量修改跟单备注</el-button><el-button text size="small"
+          @click="table.clearSelection()">取消选择</el-button>
       </div>
       <div class="order-table-region">
-        <OrderTable
-          ref="table"
-          :columns="visibleColumns"
-          :rows="rows"
-          :loading="loading"
-          :show-operations="operationsOpen"
-          :can-assign="assignmentAllowed"
-          :can-close="closureAllowed"
-          :warning-now="warningNow"
-          @selection-change="selected = $event"
-          @edit="edit"
-          @assign="openAssign"
-          @after-sale="openAfterSale"
-          @channel-change="openChannelChange"
-          @loss-mark="(row) => openLossMark([row], !row.isLoss)"
-          @closure="changeOrderClosure"
-        />
+        <OrderTable ref="table" :columns="visibleColumns" :rows="rows" :loading="loading"
+          :show-operations="operationsOpen" :can-assign="assignmentAllowed" :can-close="closureAllowed"
+          :warning-now="warningNow" @selection-change="selected = $event" @edit="edit" @assign="openAssign"
+          @after-sale="openAfterSale" @channel-change="openChannelChange"
+          @loss-mark="(row) => openLossMark([row], !row.isLoss)" @closure="changeOrderClosure"
+          @tracking="trackingItem = $event" />
       </div>
       <div class="table-footer">
         <PurchaseAssignmentSummary :summary="assignmentSummary" :now="warningNow" />
-        <el-pagination
-          v-model:current-page="filters.page"
-          v-model:page-size="filters.pageSize"
-          :total="total"
-          :disabled="loading"
-          :page-sizes="[20, 50, 100]"
-          layout="total, sizes, prev, pager, next"
-          @current-change="changePage"
-          @size-change="changePageSize"
-        />
+        <el-pagination v-model:current-page="filters.page" v-model:page-size="filters.pageSize" :total="total"
+          :disabled="loading" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next"
+          @current-change="changePage" @size-change="changePageSize" />
       </div>
     </section>
   </div>
   <OrderEditor v-if="editor" v-model="editor" :item="editing" @saved="refresh" />
-  <LossMarkDialog
-    v-if="lossItems"
-    :items="lossItems"
-    :is-loss="lossValue"
-    @close="lossItems = null"
-    @saved="lossSaved"
-  />
-  <CreateChannelChangeDialog
-    v-if="channelChangeItem"
-    :item="channelChangeItem"
-    @close="channelChangeItem = null"
-    @created="channelChangeCreated"
-  />
-  <ChannelChangeDrawer
-    v-if="channelChangeTicketId"
-    :ticket-id="channelChangeTicketId"
-    show-menu
-    @close="channelChangeTicketId = null"
-    @loaded="refreshAfterSaleOrder"
-  />
-  <CreateAfterSaleDialog
-    v-if="afterSaleItem"
-    :item="afterSaleItem"
-    @close="afterSaleItem = null"
-    @created="afterSaleCreated"
-  />
-  <AfterSaleDrawer
-    v-if="afterSaleTicketId"
-    :ticket-id="afterSaleTicketId"
-    show-menu
-    @close="afterSaleTicketId = null"
-    @loaded="refreshAfterSaleOrder"
-  />
-  <BatchFollowupNoteDialog
-    v-if="followupItems && notesAllowed"
-    :items="followupItems"
-    @close="followupItems = null"
-    @saved="followupSaved"
-  />
-  <AssignmentDialog
-    v-if="assignDialog && assignmentAllowed"
-    v-model="assignDialog"
-    v-model:channels="assignmentChannels"
-    :count="assignmentItems.length"
-    :assign-busy="assignBusy"
-    @submit="assign"
-  />
-  <el-dialog
-    v-model="statusDialog"
-    :title="`批量更改${statusLabel}`"
-    width="460px"
-    :close-on-click-modal="!statusBusy"
-    :close-on-press-escape="!statusBusy"
-    :show-close="!statusBusy"
-  >
+  <TrackingDialog v-if="trackingItem" :item="trackingItem" @close="trackingItem = null" />
+  <LossMarkDialog v-if="lossItems" :items="lossItems" :is-loss="lossValue" @close="lossItems = null"
+    @saved="lossSaved" />
+  <CreateChannelChangeDialog v-if="channelChangeItem" :item="channelChangeItem" @close="channelChangeItem = null"
+    @created="channelChangeCreated" />
+  <ChannelChangeDrawer v-if="channelChangeTicketId" :ticket-id="channelChangeTicketId" show-menu
+    @close="channelChangeTicketId = null" @loaded="refreshAfterSaleOrder" />
+  <CreateAfterSaleDialog v-if="afterSaleItem" :item="afterSaleItem" @close="afterSaleItem = null"
+    @created="afterSaleCreated" />
+  <AfterSaleDrawer v-if="afterSaleTicketId" :ticket-id="afterSaleTicketId" show-menu @close="afterSaleTicketId = null"
+    @loaded="refreshAfterSaleOrder" />
+  <BatchFollowupNoteDialog v-if="followupItems && notesAllowed" :items="followupItems" @close="followupItems = null"
+    @saved="followupSaved" />
+  <AssignmentDialog v-if="assignDialog && assignmentAllowed" v-model="assignDialog"
+    v-model:channels="assignmentChannels" :count="assignmentItems.length" :assign-busy="assignBusy" @submit="assign" />
+  <el-dialog v-model="statusDialog" :title="`批量更改${statusLabel}`" width="460px" :close-on-click-modal="!statusBusy"
+    :close-on-press-escape="!statusBusy" :show-close="!statusBusy">
     <p class="dialog-description">将选中的 {{ statusItems.length }} 条商品明细更改为：</p>
-    <el-select
-      v-model="statusDraft"
-      :disabled="statusBusy"
-      :placeholder="`选择${statusLabel}`"
-      :aria-label="`批量选择${statusLabel}`"
-      filterable
-      style="width: 100%"
-    >
-      <el-option
-        v-for="status in meta.fieldMap[statusField]?.options"
-        :key="status"
-        :label="status"
-        :value="status"
-      />
+    <el-select v-model="statusDraft" :disabled="statusBusy" :placeholder="`选择${statusLabel}`"
+      :aria-label="`批量选择${statusLabel}`" filterable style="width: 100%">
+      <el-option v-for="status in meta.fieldMap[statusField]?.options" :key="status" :label="status" :value="status" />
     </el-select>
     <template #footer>
       <el-button :disabled="statusBusy" @click="statusDialog = false">取消</el-button>
       <el-button type="primary" :loading="statusBusy" @click="submitStatus">确认更改</el-button>
     </template>
   </el-dialog>
-  <el-dialog
-    v-model="batchOrderDialog"
-    title="批量搜索订单号"
-    width="520px"
-    class="batch-order-dialog"
-  >
-    <el-input
-      v-model="batchOrderDraft"
-      type="textarea"
-      :rows="8"
-      resize="vertical"
-      placeholder="粘贴订单号，用换行或空格分隔"
-      aria-label="批量订单号"
-    />
+  <el-dialog v-model="batchOrderDialog" title="批量搜索订单号" width="520px" class="batch-order-dialog">
+    <el-input v-model="batchOrderDraft" type="textarea" :rows="8" resize="vertical" placeholder="粘贴订单号，用换行或空格分隔"
+      aria-label="批量订单号" />
     <template #footer>
       <el-button @click="batchOrderDialog = false">取消</el-button>
       <el-button @click="batchOrderDraft = ''">清空</el-button>
       <el-button type="primary" :loading="loading" @click="applyBatchOrderSearch">查询</el-button>
     </template>
   </el-dialog>
-  <OrderColumnSettings
-    v-if="columnDialog"
-    :columns="orderedColumns"
-    :visible="visibleColumns"
-    :saving="columnsSaving"
-    @close="columnDialog = false"
-    @save="applyColumns"
-  />
+  <OrderColumnSettings v-if="columnDialog" :columns="orderedColumns" :visible="visibleColumns" :saving="columnsSaving"
+    @close="columnDialog = false" @save="applyColumns" />
 </template>
