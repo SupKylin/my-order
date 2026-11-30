@@ -99,7 +99,16 @@ export async function listManagement(resource, query = {}, user) {
   }
   const attributes =
     resource === 'users'
-      ? ['id', 'username', 'displayName', 'role', 'active', 'createdAt', 'updatedAt']
+      ? [
+          'id',
+          'username',
+          'displayName',
+          'role',
+          'purchaseChannelId',
+          'active',
+          'createdAt',
+          'updatedAt',
+        ]
       : resource === 'imports'
         ? [
             'id',

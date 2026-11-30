@@ -1,12 +1,17 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { useAuth } from './stores/auth';
 import { useMeta } from './stores/meta';
-import { canVisit } from './utils/permissions';
+import { canVisit, landingPath } from './utils/permissions';
 const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/login', component: () => import('./views/Login.vue'), meta: { public: true } },
     { path: '/', redirect: '/home' },
+    {
+      path: '/external-purchase-orders',
+      component: () => import('./views/ExternalPurchaseOrders.vue'),
+      meta: { title: '外部人员待采购订单' },
+    },
     { path: '/home', component: () => import('./views/Home.vue'), meta: { title: '首页' } },
     {
       path: '/purchase-statistics',
@@ -96,9 +101,10 @@ router.beforeEach(async (to) => {
   const auth = useAuth();
   if (!auth.ready) await auth.restore();
   if (!to.meta.public && !auth.user) return { path: '/login', query: { redirect: to.fullPath } };
-  if (to.path === '/login' && auth.user) return '/home';
+  if (to.path === '/login' && auth.user) return landingPath(auth.user.role);
   if (!to.meta.public && auth.user) await useMeta().load(true);
-  if (!to.meta.public && auth.user && !canVisit(auth.user.role, to.path)) return '/orders';
+  if (!to.meta.public && auth.user && !canVisit(auth.user.role, to.path))
+    return landingPath(auth.user.role);
 });
 window.addEventListener('auth-expired', () => {
   const auth = useAuth();

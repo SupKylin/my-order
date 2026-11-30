@@ -21,7 +21,7 @@ import { ElMessageBox } from 'element-plus';
 import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import { useMetadataSync } from './composables/useMetadataSync';
 import BusinessClocks from './components/BusinessClocks.vue';
-import { canVisit } from './utils/permissions';
+import { canVisit, landingPath } from './utils/permissions';
 useMetadataSync();
 const ChangePasswordDialog = defineAsyncComponent(
   () => import('./components/account/ChangePasswordDialog.vue'),
@@ -35,6 +35,7 @@ const menus = [
   { path: '/store-summary', label: '店铺汇总', icon: House },
   { path: '/purchase-statistics', label: '采购统计汇总', icon: Document },
   { path: '/orders', label: '订单管理', icon: Box },
+  { path: '/external-purchase-orders', label: '外部人员待采购订单', icon: Box },
   { path: '/purchase-after-sales', label: '采购售后', icon: Document },
   { path: '/channel-change-tickets', label: '渠道变更工单', icon: Document },
   // 订单统一由 Walmart API 接入，保留 Excel 导入入口代码。
@@ -56,7 +57,7 @@ watch(
   (role, previous) => {
     // 首次恢复登录交给路由守卫，避免抢占用户直接打开的合法页面。
     if (previous && role && !route.meta.public && !canVisit(role, route.path))
-      router.replace('/orders');
+      router.replace(landingPath(role));
   },
 );
 const showPassword = ref(false);
@@ -66,6 +67,7 @@ const managementPage = computed(
   () =>
     [
       '/home',
+      '/external-purchase-orders',
       '/store-summary',
       '/purchase-statistics',
       '/templates',
@@ -101,7 +103,7 @@ async function signOut() {
           :inert="!sidebarOpen"
           :aria-hidden="!sidebarOpen"
         >
-          <router-link to="/home" class="brand"
+          <router-link :to="landingPath(auth.user?.role)" class="brand"
             ><div class="brand-mark">
               <el-icon :size="24"><Box /></el-icon>
             </div>

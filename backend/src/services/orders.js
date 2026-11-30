@@ -1,3 +1,4 @@
+import { EXTERNAL_ROLE, externalEditableKeys, externalOrder } from '../lib/external-purchasing.js';
 import { enrichSellerRefunds } from './seller-refund.js';
 import { enrichChannelChangeTickets } from './channel-change-tickets.js';
 import { Op, fn, col, literal, where as sqlWhere } from 'sequelize';
@@ -36,6 +37,7 @@ export async function getItem(id, user) {
   const item = await OrderItem.findByPk(id, { include: itemInclude });
   assert(item, '商品明细不存在', 404);
   await assertItemAccess(item, user);
+  if (user?.role === EXTERNAL_ROLE) return externalOrder(serializeItem(item));
   await enrichSellerRefunds([item]);
   await enrichChannelChangeTickets([item]);
   return serializeItem(item);
@@ -571,6 +573,20 @@ export async function listOrders(query, user) {
 }
 /** 人工编辑允许显式清空字段，与导入时跳过空白的策略不同。 */
 export async function editItem(id, input, user) {
+  const external = user?.role === EXTERNAL_ROLE;
+  if (external) {
+    assert(
+      input.fields && typeof input.fields === 'object' && !Array.isArray(input.fields),
+      '字段格式错误',
+    );
+    assert(
+      Object.keys(input.fields).every((key) => externalEditableKeys.includes(key)),
+      '外部采购人员不能修改此字段',
+      403,
+    );
+    // 外部表单不返回财务依赖快照，统一使用严格版本校验，避免并发覆盖。
+    assert(!Object.hasOwn(input, 'baseFields'), '请使用当前数据版本提交');
+  }
   assert(
     !Object.keys(input.fields || {}).some(
       (key) => fields.find((field) => field.key === key)?.computed,
@@ -609,11 +625,12 @@ export async function editItem(id, input, user) {
         : field;
     });
     const patch = validatePatch(input.fields, {
-      requireKeys: !hasBase,
+      requireKeys: !hasBase && !external,
       fieldDefinitions: editableDefinitions,
     });
     for (const key of ['purchaseStatus', 'purchaseChannel', 'purchaseNote', 'followupNote']) {
       if (!Object.hasOwn(patch, key)) continue;
+      if (external && externalEditableKeys.includes(key)) continue;
       if (!sameFieldValue(key, currentPurchase?.[key], patch[key]))
         requirePermission(
           user,

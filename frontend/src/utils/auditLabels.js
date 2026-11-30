@@ -17,6 +17,7 @@ export const auditActions = {
   batch_update_purchase_status: '批量更新采购状态',
   batch_update_followup_note: '批量修改跟单备注',
   purchase_after_sale: '采购售后记录',
+  procurement_conversation: '催单/售后沟通记录',
   channel_change_ticket: '渠道变更工单记录',
   walmart_sync_order: 'Walmart同步',
   walmart_sync_config: '调整同步配置',

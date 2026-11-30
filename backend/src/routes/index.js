@@ -1,3 +1,4 @@
+import { createExternalPurchaseOrdersRouter } from './external-purchase-orders.js';
 import { Router } from 'express';
 import { requireAuth } from '../auth.js';
 import { requireCsrf } from '../middleware/security.js';
@@ -31,6 +32,7 @@ export function createApiRouter() {
   router.use('/management', createManagementRouter());
   router.use(createDashboardRouter());
   router.use(createOrdersRouter());
+  router.use('/external-purchase-orders', createExternalPurchaseOrdersRouter());
   router.use('/purchase-after-sales', createPurchaseAfterSalesRouter());
   router.use('/channel-change-tickets', createChannelChangesRouter());
   router.use('/purchase-statistics', createPurchaseStatisticsRouter());
