@@ -7,7 +7,7 @@ import { db, Order, OrderItem, Purchase, Store, User } from '../src/models.js';
 import { hashPassword } from '../src/auth.js';
 import { createApp } from '../src/app.js';
 
-const isolated = /^my_order_track123_test_\d+$/.test(config.db.database);
+const isolated = /^my_order_17track_test_\d+$/.test(config.db.database);
 const test = (name, run) => baseTest(name, { skip: !isolated }, run);
 let connection;
 let created = false;
@@ -68,7 +68,7 @@ before(async () => {
     purchaseChannelKey: '',
   });
   await Purchase.create({ itemId: item.id, trackingNumber: 'INTERNAL-123' });
-  config.track123.apiSecret = 'test-api-secret';
+  config.seventeenTrack.apiKey = 'test-api-secret';
   originalFetch = globalThis.fetch;
   server = createApp().listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -86,28 +86,34 @@ after(async () => {
 test('现有会话和店铺权限保护注册及查询，单号由服务器读取', async () => {
   const calls = [];
   globalThis.fetch = async (url, options) => {
-    if (!String(url).startsWith('https://api.track123.com/')) return originalFetch(url, options);
+    if (!String(url).startsWith('https://api.17track.net/')) return originalFetch(url, options);
     calls.push({
       url,
       body: JSON.parse(options.body),
-      secret: options.headers['Track123-Api-Secret'],
+      secret: options.headers['17token'],
     });
-    const data = String(url).endsWith('/query')
+    const data = String(url).endsWith('/gettrackinfo')
       ? {
-          accepted: {
-            content: [
-              {
-                trackNo: 'INTERNAL-123',
-                transitStatus: 'IN_TRANSIT',
-                customerEmail: 'private@example.com',
-                localLogisticsInfo: { trackingDetails: [{ eventDetail: 'Departed' }] },
+          accepted: [
+            {
+              number: 'INTERNAL-123',
+              carrier: 100003,
+              phone_number: 'private-phone',
+              track_info: {
+                latest_status: { status: 'InTransit' },
+                tracking: {
+                  providers: [
+                    { provider: { name: 'Carrier' }, events: [{ description: 'Departed' }] },
+                  ],
+                },
               },
-            ],
-          },
+            },
+            { number: 'OTHER-123', track_info: {} },
+          ],
           rejected: [],
         }
-      : { accepted: [{ trackNo: 'INTERNAL-123' }], rejected: [] };
-    return new Response(JSON.stringify({ code: '00000', data }));
+      : { accepted: [{ number: 'INTERNAL-123' }], rejected: [] };
+    return new Response(JSON.stringify({ code: 0, data }));
   };
   const path = `/api/orders/${item.id}/tracking`;
   assert.equal((await request(path)).status, 401);
@@ -124,11 +130,12 @@ test('现有会话和店铺权限保护注册及查询，单号由服务器读�
   assert.equal(registration.data.accepted, true);
   const tracking = await request(path, 'GET', null, admin);
   assert.equal(tracking.status, 200);
-  assert.equal(tracking.data.shipments[0].transitStatus, 'IN_TRANSIT');
-  assert.equal(JSON.stringify(tracking.data).includes('private@example.com'), false);
+  assert.equal(tracking.data.shipments[0].transitStatus, 'InTransit');
+  assert.equal(tracking.data.shipments.length, 1);
+  assert.equal(JSON.stringify(tracking.data).includes('private-phone'), false);
   assert.deepEqual(
     calls.map((call) => call.body),
-    [[{ trackNo: 'INTERNAL-123' }], { trackNoInfos: [{ trackNo: 'INTERNAL-123' }] }],
+    [[{ number: 'INTERNAL-123' }], [{ number: 'INTERNAL-123' }]],
   );
   assert.ok(calls.every((call) => call.secret === 'test-api-secret'));
 });
@@ -172,29 +179,64 @@ test('物流追踪列表只返回有权访问且填了内部单号的明细', as
   );
 });
 
-test('MCP 文档接口仅管理员可读且不发送业务数据或密钥', async () => {
-  const calls = [];
+test('Track123 文档接口已撤下，拒绝调用旧供应商', async () => {
+  globalThis.fetch = (url, options) => {
+    assert.ok(!String(url).includes('track123.com'));
+    return originalFetch(url, options);
+  };
+  const admin = await login('admin');
+  assert.equal((await request('/api/track123-docs/endpoints', 'GET', null, admin)).status, 404);
+});
+
+test('注册可指定承运商，重复注册不报失败，未注册与等待轨迹分开处理', async () => {
+  const admin = await login('admin');
+  let supplierCalls = 0;
+  let response = {
+    accepted: [],
+    rejected: [{ number: 'INTERNAL-123', error: { code: -18019901 } }],
+  };
   globalThis.fetch = async (url, options) => {
-    if (!String(url).startsWith('https://docs.track123.com/mcp'))
-      return originalFetch(url, options);
-    calls.push(JSON.parse(options.body));
+    if (!String(url).startsWith('https://api.17track.net/')) return originalFetch(url, options);
+    supplierCalls++;
+    if (String(url).endsWith('/register'))
+      assert.deepEqual(JSON.parse(options.body), [{ number: 'INTERNAL-123', carrier: 100003 }]);
+    return new Response(JSON.stringify({ code: 0, data: response }));
+  };
+  const path = `/api/orders/${item.id}/tracking`;
+  const duplicate = await request(
+    path + '/register',
+    'POST',
+    { carrier: 100003, number: 'FORGED' },
+    admin,
+  );
+  assert.equal(duplicate.data.accepted, true);
+  assert.equal(duplicate.data.alreadyRegistered, true);
+  for (const carrier of [-1, 0, 1.5, '100003', {}, null]) {
+    assert.equal((await request(path + '/register', 'POST', { carrier }, admin)).status, 400);
+  }
+  assert.equal(supplierCalls, 1);
+  for (const [code, canRegister] of [
+    [-18019902, true],
+    [-18019909, false],
+    [-18019908, false],
+  ]) {
+    response = { accepted: [], rejected: [{ number: 'INTERNAL-123', error: { code } }] };
+    const result = await request(path, 'GET', null, admin);
+    assert.equal(result.status, 200);
+    assert.equal(result.data.canRegister, canRegister);
+  }
+  await Purchase.update({ trackingNumber: 'NEW-TRACK' }, { where: { itemId: item.id } });
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).startsWith('https://api.17track.net/')) return originalFetch(url, options);
+    assert.deepEqual(JSON.parse(options.body), [{ number: 'NEW-TRACK' }]);
     return new Response(
-      `event: message\ndata: ${JSON.stringify({ result: { content: [{ type: 'text', text: '{"/tk/v2.1/track/query":{"post":"Get trackings"}}' }] }, jsonrpc: '2.0', id: 1 })}\n\n`,
-      {
-        headers: { 'content-type': 'text/event-stream' },
-      },
+      JSON.stringify({
+        code: 0,
+        data: { accepted: [{ number: 'NEW-TRACK', track_info: null }], rejected: [] },
+      }),
     );
   };
-  const operations = await login('operations');
-  assert.equal(
-    (await request('/api/track123-docs/endpoints', 'GET', null, operations)).status,
-    403,
-  );
-  const admin = await login('admin');
-  const result = await request('/api/track123-docs/endpoints', 'GET', null, admin);
-  assert.equal(result.status, 200);
-  assert.equal(result.data[0].path, '/tk/v2.1/track/query');
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].params.name, 'list-endpoints');
-  assert.equal(JSON.stringify(calls).includes('test-api-secret'), false);
+  assert.equal((await request(path, 'GET', null, admin)).data.trackNo, 'NEW-TRACK');
+  await Purchase.update({ trackingNumber: 'BAD NUMBER' }, { where: { itemId: item.id } });
+  assert.equal((await request(path, 'GET', null, admin)).status, 400);
 });

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AppError, assert } from '../../errors.js';
 import { walmartFetch } from './transport.js';
+import { config } from '../../config.js';
 
 const origin = 'https://marketplace.walmartapis.com';
 
@@ -22,6 +23,7 @@ export class WalmartClient {
   }
 
   async transport(path, { method = 'GET', token, body, authorization } = {}) {
+    assert(!config.environment.staging, '测试环境已停用真实 Walmart 接口', 403);
     const url = new URL(path, origin);
     assert(url.origin === origin && url.pathname.startsWith('/v3/'), 'Walmart 接口地址无效');
     const correlationId = randomUUID();

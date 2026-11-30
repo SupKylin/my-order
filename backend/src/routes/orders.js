@@ -14,7 +14,7 @@ import {
 import { deleteItems } from '../services/order-deletion.js';
 import { exportOrders } from '../services/order-export.js';
 import { beginExport, exportProgress } from '../services/export-progress.js';
-import { getTracking, listTrackingItems, registerTracking } from '../services/track123.js';
+import { getTracking, listTrackingItems, registerTracking } from '../services/seventeen-track.js';
 
 export function createOrdersRouter() {
   const router = Router();
@@ -58,7 +58,7 @@ export function createOrdersRouter() {
     res.json(await getTracking(req.params.id, req.user)),
   );
   router.post('/orders/:id/tracking/register', async (req, res) =>
-    res.json(await registerTracking(req.params.id, req.user)),
+    res.json(await registerTracking(req.params.id, req.user, { carrier: req.body?.carrier })),
   );
   router.get('/orders/:id', async (req, res) => res.json(await getItem(req.params.id, req.user)));
   router.post('/orders', async (req, res) =>

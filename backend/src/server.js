@@ -27,11 +27,12 @@ try {
     60 * 60 * 1000,
   );
   cleanup.unref();
-  const stopWalmart = startWalmartScheduler();
-  const stopThumbnails = startThumbnailWarmer();
+  const startExternalTask = (start) => (config.environment.staging ? async () => {} : start());
+  const stopWalmart = startExternalTask(startWalmartScheduler);
+  const stopThumbnails = startExternalTask(startThumbnailWarmer);
   const stopAudit = startAuditCleanup();
-  const stopHome = startHomeScheduler();
-  const stopNotifications = startAfterSaleNotifications();
+  const stopHome = startExternalTask(startHomeScheduler);
+  const stopNotifications = startExternalTask(startAfterSaleNotifications);
   const stopPurchaseStatistics = startPurchaseStatisticsScheduler();
   const stop = () =>
     server.close(async () => {

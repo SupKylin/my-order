@@ -3,7 +3,14 @@ import { getMetadata } from '../api/meta';
 import { useAuth } from './auth';
 let pending;
 export const useMeta = defineStore('meta', {
-  state: () => ({ fields: [], roles: {}, publicBase: '', purchaseChannels: [], currentRole: '' }),
+  state: () => ({
+    fields: [],
+    roles: {},
+    publicBase: '',
+    purchaseChannels: [],
+    currentRole: '',
+    environment: '',
+  }),
   getters: { fieldMap: (state) => Object.fromEntries(state.fields.map((f) => [f.key, f])) },
   actions: {
     async load(force = false) {

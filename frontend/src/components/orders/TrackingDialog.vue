@@ -10,15 +10,19 @@ const loading = ref(false);
 const registering = ref(false);
 const result = ref(null);
 const error = ref('');
+const registrationError = ref('');
+const carrier = ref('');
 const shipments = computed(() => result.value?.shipments || []);
 const statusLabels = {
-  PENDING: '待查询',
-  INFO_RECEIVED: '已收到物流信息',
-  IN_TRANSIT: '运输中',
-  WAITING_DELIVERY: '派送中',
-  DELIVERED: '已签收',
-  EXCEPTION: '物流异常',
-  EXPIRED: '查询过期',
+  NotFound: '暂无物流信息',
+  InfoReceived: '已收到物流信息',
+  InTransit: '运输中',
+  Expired: '查询过期',
+  AvailableForPickup: '待取件',
+  OutForDelivery: '派送中',
+  DeliveryFailure: '派送失败',
+  Delivered: '已签收',
+  Exception: '物流异常',
 };
 const statusText = (status) => statusLabels[status] || status || '暂无状态';
 
@@ -36,12 +40,33 @@ async function load() {
 }
 
 async function register() {
+  const carrierCode = carrier.value.trim();
+  if (
+    carrierCode &&
+    (!/^\d+$/.test(carrierCode) ||
+      !Number.isSafeInteger(Number(carrierCode)) ||
+      Number(carrierCode) <= 0)
+  ) {
+    ElMessage.warning('承运商编码必须是正整数');
+    return;
+  }
+  registrationError.value = '';
   registering.value = true;
   try {
-    const registration = await orderApi.registerTracking(props.item.id);
-    if (registration.accepted) ElMessage.success('运单已提交追踪');
-    else ElMessage.warning(registration.rejection?.message || 'Track123 未接受该运单');
-    await load();
+    const registration = await orderApi.registerTracking(
+      props.item.id,
+      carrierCode ? { carrier: Number(carrierCode) } : {},
+    );
+    if (registration.accepted) {
+      ElMessage.success(
+        registration.alreadyRegistered
+          ? '运单已注册，正在查询'
+          : '运单已提交，轨迹可能需要数分钟更新',
+      );
+      await load();
+    } else {
+      registrationError.value = registration.rejection?.message || '17TRACK 未接受该运单';
+    }
   } finally {
     registering.value = false;
   }
@@ -97,6 +122,7 @@ onMounted(load);
               :timestamp="event.eventTime"
             >
               <div>{{ event.eventDetail || statusText(event.transitSubStatus) }}</div>
+              <div v-if="event.courierName" class="muted">{{ event.courierName }}</div>
               <div v-if="event.address" class="muted">{{ event.address }}</div>
             </el-timeline-item>
           </el-timeline>
@@ -104,10 +130,30 @@ onMounted(load);
         </section>
       </template>
       <div v-else class="tracking-unregistered">
-        <el-empty description="Track123 尚无该运单的追踪记录" :image-size="80" />
-        <el-button type="primary" :icon="Van" :loading="registering" @click="register"
+        <el-empty description="17TRACK 暂无该运单的追踪记录" :image-size="80" />
+        <el-input
+          v-if="result.canRegister"
+          v-model="carrier"
+          placeholder="承运商编码（选填，默认自动识别）"
+          aria-label="承运商编码"
+          class="carrier-input"
+        />
+        <el-button
+          v-if="result.canRegister"
+          type="primary"
+          :icon="Van"
+          :loading="registering"
+          :disabled="loading"
+          @click="register"
           >注册追踪</el-button
         >
+        <el-alert
+          v-if="registrationError"
+          :title="registrationError"
+          type="warning"
+          :closable="false"
+          show-icon
+        />
         <div v-if="result.rejected?.length" class="muted">
           {{ result.rejected[0].error?.msg }}
         </div>
@@ -150,6 +196,9 @@ onMounted(load);
 }
 .tracking-unregistered {
   text-align: center;
+}
+.carrier-input {
+  margin-bottom: 12px;
 }
 .tracking-empty {
   margin: 18px 0;

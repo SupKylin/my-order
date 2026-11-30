@@ -1,9 +1,11 @@
 import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runtimeEnvironment } from './lib/environment.js';
 export const backendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 dotenv.config({ path: path.join(backendRoot, '.env'), quiet: true });
 export const config = {
+  environment: runtimeEnvironment(process.env),
   host: process.env.HOST || '127.0.0.1',
   port: Number(process.env.PORT || 3000),
   db: {
@@ -27,7 +29,10 @@ export const config = {
     channelChangeWebhook: process.env.WECOM_CHANNEL_CHANGE_WEBHOOK || '',
     appUrl: process.env.WECOM_AFTER_SALES_APP_URL || '',
   },
-  track123: {
-    apiSecret: process.env.TRACK123_API_SECRET || '',
+  seventeenTrack: {
+    apiKey:
+      (process.env.APP_ENV === 'staging'
+        ? process.env.SEVENTEENTRACK_STAGING_API_KEY
+        : process.env.SEVENTEENTRACK_API_KEY) || '',
   },
 };

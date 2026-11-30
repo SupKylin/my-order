@@ -11,6 +11,7 @@ const INTERVAL_MS = 4000; // 单实例串行发送，每分钟最多15次（含�
 const webhookFor = (channelChange) =>
   channelChange ? config.wecom.channelChangeWebhook : config.wecom.webhook;
 const enabled = () =>
+  !config.environment.staging &&
   Boolean((config.wecom.webhook || config.wecom.channelChangeWebhook) && config.wecom.appUrl);
 
 export function notificationSettings(webhook, appUrl) {
@@ -215,7 +216,7 @@ export async function queueAfterSaleNotification(
   transaction,
   channelChange = false,
 ) {
-  if (!config.wecom.appUrl || !webhookFor(channelChange)) return;
+  if (!enabled() || !webhookFor(channelChange)) return;
   let settings;
   try {
     settings = notificationSettings(webhookFor(channelChange), config.wecom.appUrl);
@@ -269,6 +270,7 @@ export async function queueAfterSaleNotification(
 }
 
 export async function sendWecom(content, webhook, transport = fetch) {
+  if (config.environment.staging) return { ok: false, error: 'STAGING_DISABLED' };
   try {
     const response = await transport(webhook, {
       method: 'POST',

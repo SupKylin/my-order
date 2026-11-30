@@ -93,7 +93,11 @@ export function createAuthRouter() {
   router.post('/logout', (req, res, next) =>
     req.session.destroy((error) => {
       if (error) return next(error);
-      res.clearCookie('order.sid', { httpOnly: true, sameSite: 'lax', secure: config.secure });
+      res.clearCookie(config.environment.cookieName, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: config.secure,
+      });
       res.json({ ok: true });
     }),
   );

@@ -43,7 +43,7 @@ export class MysqlSessionStore extends session.Store {
 }
 export const sessionMiddleware = () =>
   session({
-    name: 'order.sid',
+    name: config.environment.cookieName,
     secret: config.secret,
     store: new MysqlSessionStore(),
     resave: false,

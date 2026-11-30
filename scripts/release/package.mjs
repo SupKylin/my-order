@@ -69,7 +69,10 @@ async function main() {
     await fs.mkdir(output, { recursive: true });
     const archive = path.join(output, `my-order-${id}.tar.gz`);
     // tar 使用 POSIX 路径，避免 Windows ZIP 反斜杠导致 Linux 静态资源丢失。
-    run('tar', ['-czf', archive, '-C', temporary, '.']);
+    // macOS tar 默认加入 AppleDouble 隐藏文件，服务器安全解包会拒绝它们。
+    run('tar', ['-czf', archive, '-C', temporary, '.'], {
+      env: { ...process.env, COPYFILE_DISABLE: '1' },
+    });
     const digest = sha256(await fs.readFile(archive));
     await fs.writeFile(`${archive}.sha256`, `${digest}  ${path.basename(archive)}\n`);
     console.log(`\n发布包：${archive}\nSHA256：${digest}`);

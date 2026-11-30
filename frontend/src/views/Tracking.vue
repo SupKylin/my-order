@@ -1,8 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { Search, Refresh, View, Document } from '@element-plus/icons-vue';
+import { Search, Refresh, View } from '@element-plus/icons-vue';
 import { orderApi } from '../api/orders';
-import { track123DocsApi } from '../api/track123-docs';
 import { useAuth } from '../stores/auth';
 import TrackingDialog from '../components/orders/TrackingDialog.vue';
 
@@ -49,44 +48,6 @@ function resetShipments() {
   loadShipments();
 }
 
-const docsDraft = ref('');
-const docsQuery = ref('');
-const endpoints = ref([]);
-const docsLoading = ref(false);
-const detailLoading = ref(false);
-const detail = ref(null);
-const docsLoaded = ref(false);
-
-async function loadEndpoints() {
-  docsLoading.value = true;
-  detail.value = null;
-  try {
-    endpoints.value = await track123DocsApi.endpoints(docsQuery.value);
-    docsLoaded.value = true;
-  } finally {
-    docsLoading.value = false;
-  }
-}
-
-function searchEndpoints() {
-  docsQuery.value = docsDraft.value.trim();
-  loadEndpoints();
-}
-
-async function openEndpoint(row) {
-  detailLoading.value = true;
-  detail.value = null;
-  try {
-    detail.value = await track123DocsApi.endpoint(row.path, row.method);
-  } finally {
-    detailLoading.value = false;
-  }
-}
-
-function changeTab(value) {
-  if (value === 'docs' && !docsLoaded.value) loadEndpoints();
-}
-
 onMounted(loadShipments);
 </script>
 
@@ -97,10 +58,10 @@ onMounted(loadShipments);
         <h1>物流追踪</h1>
         <p>内部物流单号</p>
       </div>
-      <span class="tracking-source">Track123</span>
+      <span class="tracking-source">17TRACK</span>
     </div>
 
-    <el-tabs v-model="tab" @tab-change="changeTab">
+    <el-tabs v-model="tab">
       <el-tab-pane label="运单查询" name="shipments">
         <div class="tracking-toolbar">
           <el-input
@@ -156,65 +117,35 @@ onMounted(loadShipments);
       </el-tab-pane>
 
       <el-tab-pane v-if="isAdmin" label="接口文档" name="docs">
-        <div class="tracking-toolbar">
-          <el-input
-            v-model="docsDraft"
-            clearable
-            placeholder="搜索 Track123 接口"
-            :prefix-icon="Search"
-            class="tracking-search"
-            @keyup.enter="searchEndpoints"
-          />
-          <el-button type="primary" :icon="Search" :loading="docsLoading" @click="searchEndpoints"
-            >搜索</el-button
-          >
-          <el-button :icon="Refresh" :loading="docsLoading" @click="loadEndpoints">刷新</el-button>
+        <div class="tracking-doc-detail">
+          <h2>17TRACK Tracking API v2.4</h2>
+          <p>点击“注册追踪”后，再刷新查看物流状态。注册后可能需要数分钟才有结果。</p>
+          <p>密钥由管理员配置在服务器，测试环境使用独立密钥。注册会消耗 17TRACK 账号额度。</p>
+          <p>
+            承运商无法自动识别时，可在注册框填写官方承运商编码。需要邮编等附加资料时，请到 17TRACK
+            控制台补充。
+          </p>
+          <p>
+            <a href="https://api.17track.net/en/doc" target="_blank" rel="noopener noreferrer"
+              >查看 17TRACK 官方接口文档</a
+            >
+          </p>
+          <p>
+            <a
+              href="https://res.17track.net/asset/carrier/info/apicarrier.all.json"
+              target="_blank"
+              rel="noopener noreferrer"
+              >查看官方承运商编码</a
+            >
+          </p>
+          <h3>注册运单</h3>
+          <div class="tracking-doc-path">POST /track/v2.4/register</div>
+          <h3>查询物流详情</h3>
+          <div class="tracking-doc-path">POST /track/v2.4/gettrackinfo</div>
+          <p>
+            两个接口均由服务器通过 17token 请求头认证，请求体使用 number 字段传递当前内部物流单号。
+          </p>
         </div>
-        <el-table :data="endpoints" v-loading="docsLoading" class="tracking-table">
-          <el-table-column label="方法" prop="method" width="90" />
-          <el-table-column label="接口路径" prop="path" min-width="270" />
-          <el-table-column label="说明" prop="summary" min-width="190" />
-          <el-table-column label="操作" width="100" fixed="right">
-            <template #default="{ row }">
-              <el-button link type="primary" :icon="Document" @click="openEndpoint(row)"
-                >查看文档</el-button
-              >
-            </template>
-          </el-table-column>
-          <template #empty><el-empty description="没有匹配的接口" /></template>
-        </el-table>
-        <el-drawer
-          :model-value="Boolean(detail) || detailLoading"
-          title="接口文档"
-          size="min(620px, 96vw)"
-          @close="
-            detail = null;
-            detailLoading = false;
-          "
-        >
-          <div v-loading="detailLoading" class="tracking-doc-detail">
-            <template v-if="detail">
-              <h2>{{ detail.summary }}</h2>
-              <div class="tracking-doc-path">{{ detail.method }} {{ detail.path }}</div>
-              <p v-if="detail.description">{{ detail.description }}</p>
-              <h3>请求头</h3>
-              <el-table :data="detail.parameters" size="small">
-                <el-table-column label="名称" prop="name" min-width="170" />
-                <el-table-column label="位置" prop="location" width="85" />
-                <el-table-column label="必填" width="65">
-                  <template #default="{ row }">{{ row.required ? '是' : '否' }}</template>
-                </el-table-column>
-                <el-table-column label="说明" prop="description" min-width="180" />
-              </el-table>
-              <template v-if="detail.requestSchema">
-                <h3>请求体结构</h3>
-                <pre class="tracking-schema">{{
-                  JSON.stringify(detail.requestSchema, null, 2)
-                }}</pre>
-              </template>
-            </template>
-          </div>
-        </el-drawer>
       </el-tab-pane>
     </el-tabs>
     <TrackingDialog v-if="selected" :item="selected" @close="selected = null" />

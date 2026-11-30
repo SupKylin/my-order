@@ -25,6 +25,7 @@ export function createDashboardRouter() {
       fields: await getFieldDefinitions(),
       roles: ROLES,
       publicBase: config.publicBase,
+      environment: config.environment.name,
       currentRole: req.user.role,
       purchaseChannels: await DictionaryOption.findAll({
         where: { kind: 'purchaseChannel', active: true },
