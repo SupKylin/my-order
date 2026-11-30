@@ -22,7 +22,7 @@ import { ElMessageBox } from 'element-plus';
 import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import { useMetadataSync } from './composables/useMetadataSync';
 import BusinessClocks from './components/BusinessClocks.vue';
-import { canVisit } from './utils/permissions';
+import { canVisit, landingPath } from './utils/permissions';
 useMetadataSync();
 const ChangePasswordDialog = defineAsyncComponent(
   () => import('./components/account/ChangePasswordDialog.vue'),
@@ -37,6 +37,7 @@ const menus = [
   { path: '/purchase-statistics', label: '采购统计汇总', icon: Document },
   { path: '/orders', label: '订单管理', icon: Box },
   { path: '/tracking', label: '物流追踪', icon: Van },
+  { path: '/external-purchase-orders', label: '外部人员待采购订单', icon: Box },
   { path: '/purchase-after-sales', label: '采购售后', icon: Document },
   { path: '/channel-change-tickets', label: '渠道变更工单', icon: Document },
   // 订单统一由 Walmart API 接入，保留 Excel 导入入口代码。
@@ -58,7 +59,7 @@ watch(
   (role, previous) => {
     // 首次恢复登录交给路由守卫，避免抢占用户直接打开的合法页面。
     if (previous && role && !route.meta.public && !canVisit(role, route.path))
-      router.replace('/orders');
+      router.replace(landingPath(role));
   },
 );
 const showPassword = ref(false);
@@ -68,6 +69,7 @@ const managementPage = computed(
   () =>
     [
       '/home',
+      '/external-purchase-orders',
       '/store-summary',
       '/purchase-statistics',
       '/templates',
@@ -98,29 +100,22 @@ async function signOut() {
     <router-view v-if="route.meta.public" />
     <div v-else class="app-shell">
       <div class="sidebar-container" :class="{ 'is-open': sidebarOpen }">
-        <aside
-          id="sidebar-navigation"
-          class="sidebar"
-          :inert="!sidebarOpen"
-          :aria-hidden="!sidebarOpen"
-        >
-          <router-link to="/home" class="brand"
-            ><div class="brand-mark">
-              <el-icon :size="24"><Box /></el-icon>
+        <aside id="sidebar-navigation" class="sidebar" :inert="!sidebarOpen" :aria-hidden="!sidebarOpen">
+          <router-link :to="landingPath(auth.user?.role)" class="brand">
+            <div class="brand-mark">
+              <el-icon :size="24">
+                <Box />
+              </el-icon>
             </div>
-            <div>订单协作台<small>ORDER WORKSPACE</small></div></router-link
-          >
+            <div>订单协作台<small>ORDER WORKSPACE</small></div>
+          </router-link>
           <div class="nav-caption">业务工作台</div>
           <nav>
-            <router-link
-              v-for="item in visibleMenus"
-              :key="item.path"
-              :to="item.path"
-              :class="{ active: route.path === item.path }"
-              ><el-icon :size="19"><component :is="item.icon" /></el-icon
-              ><span>{{ item.label }}</span
-              ><span v-if="route.path === item.path" class="nav-dot"
-            /></router-link>
+            <router-link v-for="item in visibleMenus" :key="item.path" :to="item.path"
+              :class="{ active: route.path === item.path }"><el-icon :size="19">
+                <component :is="item.icon" />
+              </el-icon><span>{{ item.label }}</span><span v-if="route.path === item.path"
+                class="nav-dot" /></router-link>
           </nav>
           <div class="sidebar-note">
             <span class="live-dot" />本地工作空间
@@ -129,45 +124,32 @@ async function signOut() {
           <div class="sidebar-user">
             <div class="avatar">{{ auth.user?.displayName?.slice(0, 1) }}</div>
             <div class="user-info">
-              <strong>{{ auth.user?.displayName }}</strong
-              ><small>{{ meta.roles[auth.user?.role] || '团队成员' }}</small>
+              <strong>{{ auth.user?.displayName }}</strong><small>{{ meta.roles[auth.user?.role] || '团队成员' }}</small>
             </div>
-            <el-button text circle aria-label="退出登录" :loading="signingOut" @click="signOut"
-              ><el-icon><SwitchButton /></el-icon
-            ></el-button>
+            <el-button text circle aria-label="退出登录" :loading="signingOut" @click="signOut"><el-icon>
+                <SwitchButton />
+              </el-icon></el-button>
           </div>
         </aside>
       </div>
-      <div
-        class="workspace"
-        :class="{
-          'workspace-orders': route.path === '/orders',
-          'workspace-management': managementPage,
-          'workspace-sidebar-open': sidebarOpen,
-        }"
-      >
+      <div class="workspace" :class="{
+        'workspace-orders': route.path === '/orders',
+        'workspace-management': managementPage,
+        'workspace-sidebar-open': sidebarOpen,
+      }">
         <header class="topbar">
           <div class="topbar-left">
-            <el-button
-              class="sidebar-toggle"
-              text
-              circle
-              :icon="sidebarOpen ? Fold : Expand"
-              :aria-label="sidebarOpen ? '收起导航' : '展开导航'"
-              :aria-expanded="sidebarOpen"
-              aria-controls="sidebar-navigation"
-              @click="sidebarOpen = !sidebarOpen"
-            />
-            <span class="breadcrumb"
-              >工作空间 <el-icon><ArrowRight /></el-icon>
-              <strong>{{ route.meta.title }}</strong></span
-            >
+            <el-button class="sidebar-toggle" text circle :icon="sidebarOpen ? Fold : Expand"
+              :aria-label="sidebarOpen ? '收起导航' : '展开导航'" :aria-expanded="sidebarOpen"
+              aria-controls="sidebar-navigation" @click="sidebarOpen = !sidebarOpen" />
+            <span class="breadcrumb">工作空间 <el-icon>
+                <ArrowRight />
+              </el-icon>
+              <strong>{{ route.meta.title }}</strong></span>
           </div>
           <div id="orders-topbar-warnings" v-show="route.path === '/orders'"></div>
           <div class="topbar-right">
-            <el-tag v-if="meta.environment === 'staging'" type="warning" effect="dark"
-              >测试环境 · 独立数据副本</el-tag
-            >
+            <el-tag v-if="meta.environment === 'staging'" type="warning" effect="dark">测试环境 · 独立数据副本</el-tag>
             <BusinessClocks />
             <el-button text :icon="Key" @click="showPassword = true">修改密码</el-button>
           </div>

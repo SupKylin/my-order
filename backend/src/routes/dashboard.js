@@ -1,3 +1,4 @@
+import { externalFields } from '../lib/external-purchasing.js';
 import { Router } from 'express';
 import {
   OrderItem,
@@ -22,19 +23,25 @@ export function createDashboardRouter() {
   });
   router.get('/meta', async (req, res) =>
     res.json({
-      fields: await getFieldDefinitions(),
+      fields:
+        req.user.role === 'externalPurchasing'
+          ? externalFields(await getFieldDefinitions())
+          : await getFieldDefinitions(),
       roles: ROLES,
       publicBase: config.publicBase,
       environment: config.environment.name,
       currentRole: req.user.role,
-      purchaseChannels: await DictionaryOption.findAll({
-        where: { kind: 'purchaseChannel', active: true },
-        attributes: ['id', 'value', 'fbaPurchaseDiscount', 'fbmPurchaseDiscount'],
-        order: [
-          ['sortOrder', 'ASC'],
-          ['id', 'ASC'],
-        ],
-      }),
+      purchaseChannels:
+        req.user.role === 'externalPurchasing'
+          ? []
+          : await DictionaryOption.findAll({
+              where: { kind: 'purchaseChannel', active: true },
+              attributes: ['id', 'value', 'fbaPurchaseDiscount', 'fbmPurchaseDiscount'],
+              order: [
+                ['sortOrder', 'ASC'],
+                ['id', 'ASC'],
+              ],
+            }),
     }),
   );
   router.get('/order-owners', async (req, res) => {

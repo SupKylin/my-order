@@ -1,4 +1,5 @@
 import { db } from '../src/models.js';
+import { migrateProcurementConversations } from '../src/migrations/procurement-conversations.js';
 import { migratePurchaseStatistics } from '../src/services/purchase-statistics/model.js';
 import { migratePurchaseAfterSales } from '../src/migrations/purchase-after-sales.js';
 import { migrateChannelChangeTickets } from '../src/migrations/channel-change-tickets.js';
@@ -19,6 +20,7 @@ try {
   await migratePermissionsAudit();
   await migrateHome();
   await migratePurchaseAfterSales();
+  await migrateProcurementConversations();
   await migrateChannelChangeTickets();
   await migratePurchaseStatistics();
   console.log('字典、店铺、模板与订单字段增量升级完成，已有订单和模板保留。');

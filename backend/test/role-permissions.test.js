@@ -10,9 +10,29 @@ import {
 import { rolePermissions, requirePermission } from '../src/permissions.js';
 import { ROLES } from '../src/fields.js';
 
-test('四角色菜单及业务权限矩阵，未知角色关闭', () => {
+test('五角色菜单及业务权限矩阵，未知角色关闭', () => {
   for (const role of Object.keys(ROLES)) {
     assert.ok(rolePermissions[role]);
+    assert.equal(canVisit(role, '/external-purchase-orders'), true);
+    assert.doesNotThrow(() => requirePermission({ role }, 'external-purchase-orders'));
+    if (role === 'externalPurchasing') {
+      for (const path of [
+        '/home',
+        '/orders',
+        '/users',
+        '/imports',
+        '/store-summary',
+        '/purchase-after-sales',
+        '/channel-change-tickets',
+      ])
+        assert.equal(canVisit(role, path), false);
+      for (const permission of ['orders', 'procurement', 'assign-channel', 'purchase-notes'])
+        assert.throws(
+          () => requirePermission({ role }, permission),
+          (error) => error.status === 403,
+        );
+      continue;
+    }
     for (const path of [
       '/home',
       '/store-summary',

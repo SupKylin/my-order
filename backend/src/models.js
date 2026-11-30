@@ -68,6 +68,11 @@ export const User = db.define(
     active: { type: DataTypes.BOOLEAN, defaultValue: true },
     sessionVersion: { type: DataTypes.INTEGER, defaultValue: 1 },
     orderTablePreferences: { type: DataTypes.JSON, allowNull: true },
+    purchaseChannelId: {
+      type: DataTypes.INTEGER.UNSIGNED,
+      allowNull: true,
+      comment: '外部采购绑定渠道ID',
+    },
   },
   { tableName: 'users' },
 );
@@ -134,6 +139,37 @@ export const ImportTemplate = db.define(
     purchaseChannelId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
   },
   { tableName: 'import_templates' },
+);
+export const ProcurementConversation = db.define(
+  'ProcurementConversation',
+  {
+    id: id(),
+    itemId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, unique: true },
+    status: { type: DataTypes.ENUM('open', 'completed'), allowNull: false, defaultValue: 'open' },
+    version: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 1 },
+    createdBy: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false },
+    lastActivityAt: { type: DataTypes.DATE(3), allowNull: false },
+  },
+  { tableName: 'procurement_conversations' },
+);
+export const ProcurementConversationRecord = db.define(
+  'ProcurementConversationRecord',
+  {
+    id: id(),
+    ticketId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false },
+    requestId: { type: DataTypes.UUID, allowNull: false },
+    kind: { type: DataTypes.ENUM('message', 'completed', 'reopened'), allowNull: false },
+    actorId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false },
+    actorName: { type: DataTypes.STRING(100), allowNull: false },
+    actorRole: { type: DataTypes.STRING(32), allowNull: false },
+    content: { type: DataTypes.TEXT, allowNull: false },
+    images: { type: DataTypes.JSON, allowNull: false },
+  },
+  {
+    tableName: 'procurement_conversation_records',
+    updatedAt: false,
+    indexes: [{ unique: true, fields: ['ticketId', 'requestId'] }, { fields: ['ticketId', 'id'] }],
+  },
 );
 export const PurchaseAfterSale = db.define(
   'PurchaseAfterSale',
@@ -354,6 +390,20 @@ export const Session = db.define(
 );
 Order.hasMany(OrderItem, { as: 'items', foreignKey: 'orderId', onDelete: 'CASCADE' });
 OrderItem.belongsTo(Order, { as: 'order', foreignKey: 'orderId' });
+OrderItem.hasOne(ProcurementConversation, {
+  as: 'procurementConversation',
+  foreignKey: 'itemId',
+  onDelete: 'RESTRICT',
+});
+ProcurementConversation.belongsTo(OrderItem, {
+  as: 'item',
+  foreignKey: 'itemId',
+  onDelete: 'RESTRICT',
+});
+ProcurementConversationRecord.belongsTo(ProcurementConversation, {
+  foreignKey: 'ticketId',
+  onDelete: 'RESTRICT',
+});
 OrderItem.hasOne(PurchaseAfterSale, {
   as: 'purchaseAfterSale',
   foreignKey: 'itemId',
