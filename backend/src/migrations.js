@@ -11,6 +11,7 @@ import { migratePurchaseQuantity } from './migrations/purchase-quantity.js';
 import { migratePurchaseCost } from './migrations/purchase-cost.js';
 import { migrateProfit } from './migrations/profit.js';
 import { migrateOrderLoss } from './migrations/order-loss.js';
+import { migrateOrderClosure } from './migrations/order-closure.js';
 
 /** 仅增加本次所需表和可空字段，禁止通过 alter/force 改写现有业务表。 */
 export async function migrateDictionaries() {
@@ -93,6 +94,7 @@ export async function migrateStores() {
 /** 仅扩展指定列的容量，保留旧数据；不使用 sync alter/force 重建业务表。 */
 export async function migrateOrderFields() {
   await migrateOrderLoss();
+  await migrateOrderClosure();
   await migrateProfit('purchases');
   await migratePurchaseCost('purchases');
   await migratePurchaseQuantity();

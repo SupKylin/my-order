@@ -428,6 +428,9 @@ body .column-settings-dialog .el-dialog__body {
   background-color: #fef0f0;
   color: #c45656;
 }
+.orders-table .el-table__body tr.manually-closed-row > td.el-table__cell {
+  background-color: #f5f5f5;
+}
 .orders-table .shipping-row-orange {
   --shipping-row-bg: #fff3e6;
 }

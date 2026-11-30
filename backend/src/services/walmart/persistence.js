@@ -24,6 +24,7 @@ export async function persistOrder(store, order, catalog, actor) {
     ...new Map(mapped.map((entry) => [entry.fields.walmartSku, entry])).values(),
   ];
   // 同步入库属于内部流程，即使由账号手动触发，也不生成模型变更操作日志。
+  const closedEntries = new Set();
   const result = await auditContext.run(undefined, () =>
     db.transaction(async (transaction) => {
       const [parent] = await Order.findOrCreate({
@@ -49,6 +50,25 @@ export async function persistOrder(store, order, catalog, actor) {
         // 原有重复行不删除，优先已绑定该三字段的记录，否则更新最早录入的一条。
         const target =
           candidates.find((item) => item.walmartSourceKey === key) ?? candidates[0] ?? null;
+        if (target?.isManuallyClosed) {
+          // 关闭订单仅接收官方平台订单状态快照；其他订单、商品和采购信息均保持关闭时的值。
+          const statusChanged =
+            Object.hasOwn(entry.fields, 'platformOrderStatus') &&
+            entry.fields.platformOrderStatus !== target.platformOrderStatus;
+          await target.update(
+            {
+              ...(Object.hasOwn(entry.fields, 'platformOrderStatus')
+                ? { platformOrderStatus: entry.fields.platformOrderStatus }
+                : {}),
+              walmart: { ...(target.walmart || {}), statuses: entry.walmart.statuses },
+              ...(statusChanged ? { version: target.version + 1 } : {}),
+            },
+            { transaction },
+          );
+          closedEntries.add(entry);
+          updated += 1;
+          continue;
+        }
         // 人工编辑可能改变店铺/SKU，释放旧同步标识以免唯一索引阻止正确的业务匹配。
         await OrderItem.update(
           { walmartSourceKey: null },
@@ -83,6 +103,8 @@ export async function persistOrder(store, order, catalog, actor) {
       return { receipt, added, updated };
     }),
   );
-  warmProductImages(uniqueEntries.map((entry) => entry.fields.productImage));
+  warmProductImages(
+    uniqueEntries.filter((entry) => !closedEntries.has(entry)).map((entry) => entry.fields.productImage),
+  );
   return result;
 }

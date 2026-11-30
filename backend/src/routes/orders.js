@@ -1,5 +1,6 @@
 import { purchaseAssignmentSummary } from '../services/purchase-assignment-summary.js';
 import { updateLossMark } from '../services/order-loss.js';
+import { updateOrderClosure, updateOrderClosures } from '../services/order-closure.js';
 import { Router } from 'express';
 import {
   getItem,
@@ -40,6 +41,12 @@ export function createOrdersRouter() {
   );
   router.post('/orders/batch-loss-mark', async (req, res) =>
     res.json(await updateLossMark(req.body, req.user)),
+  );
+  router.post('/orders/:id/closure', async (req, res) =>
+    res.json(await updateOrderClosure(Number(req.params.id), req.body, req.user)),
+  );
+  router.post('/orders/batch-closure', async (req, res) =>
+    res.json(await updateOrderClosures(req.body, req.user)),
   );
   router.post('/orders/batch-purchase-status', async (req, res) =>
     res.json(await updatePurchaseStatus(req.body, req.user)),

@@ -208,11 +208,19 @@ onBeforeUnmount(() => generation++);
 
 <style scoped>
 .purchase-statistics {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
   padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 20px;
   min-width: 0;
+}
+.purchase-statistics > * {
+  flex-shrink: 0;
 }
 .statistics-heading,
 .summary-heading,

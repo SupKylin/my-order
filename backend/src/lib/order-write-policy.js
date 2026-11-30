@@ -1,4 +1,5 @@
 import { assert } from '../errors.js';
+import { assertOrderOpen } from './order-closure.js';
 
 /** Walmart 的 WFS 履约原值为 WFSFulfilled，兼容历史展示值及大小写空格。 */
 export const isWfsOrder = (item) =>
@@ -12,6 +13,7 @@ export const WFS_READ_ONLY_REASON = 'WFS 订单只允许由 Walmart 同步更新
 
 export function assertOrderEditable(item) {
   assert(!isWfsOrder(item), WFS_READ_ONLY_REASON, 403);
+  assertOrderOpen(item);
 }
 
 export function assertPurchaseImport(kind) {

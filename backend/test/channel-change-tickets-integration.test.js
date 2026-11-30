@@ -32,6 +32,7 @@ import {
   changeChannelTicketStatus as status,
   applyChannelChange as applyService,
   batchApplyChannelChanges as batchApply,
+  batchCloseChannelChanges as batchClose,
 } from '../src/services/channel-change-tickets.js';
 import { migrateChannelChangeTickets } from '../src/migrations/channel-change-tickets.js';
 import {
@@ -993,4 +994,165 @@ test('批量接口拒绝主管运营、重复或超量输入、关闭已执行�
   );
   assert.deepEqual((await f.purchase.reload()).toJSON(), saved);
   assert.equal(await Record.count({ where: { ticketId: ticket.id, kind: 'applied' } }), 1);
+});
+
+test('单条及批量变更支持采购状态、成功时间与历史，默认空值且确认不关闭工单', async () => {
+  for (const value of ['采购成功（未出跟踪号）', '采购成功（已出跟踪号）'])
+    await DictionaryOption.findOrCreate({
+      where: { kind: 'purchaseStatus', value },
+      defaults: { active: true },
+    });
+  await DictionaryOption.create({ kind: 'purchaseStatus', value: '停用采购状态', active: false });
+  const a = await fixture('selected-status-a'),
+    b = await fixture('selected-status-b');
+  const ta = await create(input(a.item), users.operator),
+    tb = await create(input(b.item), users.operator);
+  for (const purchaseStatus of ['停用采购状态', '不存在的状态']) {
+    await rejects(
+      () =>
+        batchApply(
+          {
+            items: [
+              { id: ta.id, version: 1 },
+              { id: tb.id, version: 1 },
+            ],
+            targetChannels: ['新渠道'],
+            purchaseStatus,
+          },
+          users.buyer,
+        ),
+      400,
+    );
+    assert.equal((await Ticket.findByPk(ta.id)).appliedAt, null);
+    assert.equal((await a.purchase.reload()).purchaseStatus, '采购中');
+  }
+  await batchApply(
+    {
+      items: [
+        { id: ta.id, version: 1 },
+        { id: tb.id, version: 1 },
+      ],
+      targetChannels: ['新渠道'],
+      purchaseStatus: '采购成功（未出跟踪号）',
+    },
+    users.buyer,
+  );
+  for (const t of [ta, tb]) {
+    const saved = await Ticket.findByPk(t.id);
+    assert.equal(saved.status, 'open');
+    assert.equal(saved.executedAfter.purchaseStatus, '采购成功（未出跟踪号）');
+    assert.ok(saved.executedAfter.purchaseConfirmedAt);
+  }
+  const c = await fixture('single-selected-status');
+  const oldTime = new Date('2026-10-20T01:02:03Z');
+  await c.purchase.update({
+    purchaseStatus: '采购成功（未出跟踪号）',
+    purchaseConfirmedAt: oldTime,
+  });
+  const tc = await create(input(c.item), users.operator);
+  await apply(tc.id, { version: 1, purchaseStatus: '采购成功（已出跟踪号）' }, users.admin);
+  assert.equal((await c.purchase.reload()).purchaseConfirmedAt.getTime(), oldTime.getTime());
+  await status(tc.id, { version: 2, status: 'completed' }, users.admin);
+  const next = await create(input(await c.item.reload()), users.operator);
+  await applyService(
+    next.id,
+    { version: 1, targetChannels: ['旧渠道'], purchaseStatus: '采购失败' },
+    users.admin,
+  );
+  assert.equal((await c.purchase.reload()).purchaseConfirmedAt, null);
+  assert.equal(c.purchase.purchaseStatus, '采购失败');
+});
+
+test('批量关闭四角色可用，已执行与未执行均可关闭且不更改订单', async () => {
+  for (const name of ['admin', 'supervisor', 'buyer', 'operator']) {
+    const a = await fixture(`bulk-close-${name}-a`),
+      b = await fixture(`bulk-close-${name}-b`);
+    const ta = await create(input(a.item), users.operator),
+      tb = await create(input(b.item), users.operator);
+    await apply(ta.id, { version: 1 }, users.buyer);
+    const original = [(await a.purchase.reload()).toJSON(), (await b.purchase.reload()).toJSON()];
+    const response = await fetch(base + '/channel-change-tickets/batch-close', {
+      method: 'POST',
+      headers: sessions[name],
+      body: JSON.stringify({
+        items: [
+          { id: ta.id, version: 2 },
+          { id: tb.id, version: 1 },
+        ],
+      }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).updated, 2);
+    for (const ticket of [ta, tb]) {
+      const saved = await Ticket.findByPk(ticket.id);
+      assert.equal(saved.status, 'completed');
+      assert.equal(saved.openItemId, null);
+      assert.equal(await Record.count({ where: { ticketId: ticket.id, kind: 'completed' } }), 1);
+    }
+    assert.deepEqual((await a.purchase.reload()).toJSON(), original[0]);
+    assert.deepEqual((await b.purchase.reload()).toJSON(), original[1]);
+  }
+});
+
+test('批量关闭版本冲突、越权及WFS整批回滚，拒绝重复关闭和非法参数', async () => {
+  const a = await fixture('bulk-close-guard-a'),
+    b = await fixture('bulk-close-guard-b', 'other');
+  const ta = await create(input(a.item), users.operator),
+    tb = await create(input(b.item), users.other);
+  const items = [
+    { id: ta.id, version: 1 },
+    { id: tb.id, version: 1 },
+  ];
+  await rejects(
+    () => batchClose({ items: [items[0], { id: tb.id, version: 999 }] }, users.admin),
+    409,
+  );
+  await rejects(() => batchClose({ items }, users.operator), 403);
+  await b.item.update({ fulfillmentParty: 'WFSFulfilled' });
+  await rejects(() => batchClose({ items }, users.admin), 403);
+  assert.equal((await Ticket.findByPk(ta.id)).status, 'open');
+  assert.equal(await Record.count({ where: { ticketId: ta.id, kind: 'completed' } }), 0);
+  for (const invalid of [
+    [],
+    [items[0], items[0]],
+    Array(501).fill(items[0]),
+    [{ id: 'bad', version: 1 }],
+  ])
+    await rejects(() => batchClose({ items: invalid }, users.admin), 400);
+  await batchClose({ items: [items[0]] }, users.admin);
+  await rejects(() => batchClose({ items: [{ id: ta.id, version: 2 }] }, users.admin), 409);
+});
+
+test('是否渠道变更筛选含未执行与已关闭历史，无多工单重复并遵守权限和导出', async () => {
+  const a = await fixture('change-filter-history'),
+    b = await fixture('change-filter-plain');
+  const other = await fixture('change-filter-other', 'other');
+  const ta = await create(input(a.item), users.operator);
+  await create(input(other.item), users.other);
+  await status(ta.id, { version: 1, status: 'completed' }, users.operator);
+  const second = await create(input(await a.item.reload()), users.operator);
+  await status(second.id, { version: 1, status: 'completed' }, users.operator);
+  const yes = await listOrders({ q: 'change-filter-', channelChanged: '是' }, users.operator);
+  assert.equal(yes.total, 1);
+  assert.equal(yes.rows[0].id, a.item.id);
+  const no = await listOrders({ q: 'change-filter-', channelChanged: '否' }, users.operator);
+  assert.equal(no.total, 1);
+  assert.equal(no.rows[0].id, b.item.id);
+  assert.equal(
+    (await listOrders({ q: 'change-filter-', channelChanged: '是' }, users.admin)).total,
+    2,
+  );
+  await rejects(() => listOrders({ channelChanged: 'invalid' }, users.admin), 400);
+  const stream = new PassThrough();
+  stream.setHeader = () => {};
+  const chunks = [];
+  stream.on('data', (chunk) => chunks.push(chunk));
+  const done = finished(stream);
+  await exportOrders({ filters: { q: 'change-filter-', channelChanged: '是' } }, stream, false, {
+    user: users.operator,
+  });
+  await done;
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(Buffer.concat(chunks));
+  assert.equal(workbook.getWorksheet('订单明细').rowCount, 2);
 });

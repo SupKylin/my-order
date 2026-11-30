@@ -11,6 +11,7 @@ import {
   changeChannelTicketStatus,
   applyChannelChange,
   batchApplyChannelChanges,
+  batchCloseChannelChanges,
 } from '../services/channel-change-tickets.js';
 
 export function createChannelChangesRouter() {
@@ -31,6 +32,9 @@ export function createChannelChangesRouter() {
   });
   router.post('/batch-apply', async (req, res) =>
     res.json(await batchApplyChannelChanges(req.body, req.user)),
+  );
+  router.post('/batch-close', async (req, res) =>
+    res.json(await batchCloseChannelChanges(req.body, req.user)),
   );
   router.get('/options', async (req, res) => res.json(await channelChangeOptions(req.user)));
   router.get('/:id', async (req, res) =>

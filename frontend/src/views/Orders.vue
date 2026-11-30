@@ -13,14 +13,19 @@ import {
   ArrowDown,
   ArrowUp,
 } from '@element-plus/icons-vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { useOrders } from '../composables/useOrders';
 import { orderApi } from '../api/orders';
 import { api } from '../api/http';
 import OrderTable from '../components/orders/OrderTable.vue';
 import PurchaseAssignmentSummary from '../components/orders/PurchaseAssignmentSummary.vue';
-import { canEditOrder } from '../utils/orderWritePolicy';
-import { canManageProcurement, canAssignChannel, canEditPurchaseNotes } from '../utils/permissions';
+import { canEditOrder, orderReadOnlyMessage } from '../utils/orderWritePolicy';
+import {
+  canManageProcurement,
+  canAssignChannel,
+  canEditPurchaseNotes,
+  canCloseOrders,
+} from '../utils/permissions';
 import { useOrderTablePreferences } from '../composables/useOrderTablePreferences';
 import { orderColumns } from '../components/orders/orderColumns';
 import BusinessDatePicker from '../components/BusinessDatePicker.vue';
@@ -101,7 +106,9 @@ function search() {
 }
 const procurementAllowed = computed(() => canManageProcurement(auth.user?.role));
 const assignmentAllowed = computed(() => canAssignChannel(auth.user?.role));
+const closureAllowed = computed(() => canCloseOrders(auth.user?.role));
 const notesAllowed = computed(() => canEditPurchaseNotes(auth.user?.role));
+const closureBusy = ref(false);
 const afterSaleItem = ref(null);
 const channelChangeItem = ref(null),
   channelChangeTicketId = ref(null);
@@ -111,7 +118,7 @@ provide('openChannelChange', (ticket) => {
 function openChannelChange(row) {
   if (row.channelChangeTicket?.status === 'open')
     return (channelChangeTicketId.value = row.channelChangeTicket.id);
-  if (!canEditOrder(row)) return ElMessage.warning('WFS订单不允许创建渠道变更工单');
+  if (!canEditOrder(row)) return ElMessage.warning(orderReadOnlyMessage(row));
   channelChangeItem.value = row;
 }
 function channelChangeCreated(result) {
@@ -149,7 +156,7 @@ async function refreshAfterSaleOrder(ticket) {
 }
 function openAfterSale(row) {
   if (row.purchaseAfterSale) return (afterSaleTicketId.value = row.purchaseAfterSale.id);
-  if (!canEditOrder(row)) return ElMessage.warning('WFS订单不允许创建采购售后工单');
+  if (!canEditOrder(row)) return ElMessage.warning(orderReadOnlyMessage(row));
   afterSaleItem.value = row;
 }
 function afterSaleCreated(result) {
@@ -159,6 +166,56 @@ function afterSaleCreated(result) {
   }
   afterSaleItem.value = null;
   afterSaleTicketId.value = result.id;
+}
+async function changeOrderClosure(row, isManuallyClosed) {
+  if (!closureAllowed.value || closureBusy.value) return;
+  const action = isManuallyClosed ? '关闭' : '重新打开';
+  try {
+    await ElMessageBox.confirm(
+      isManuallyClosed
+        ? '关闭后将禁止对该商品明细进行人工操作，仅 Walmart 官方订单状态仍可同步。确认关闭？'
+        : '重新打开后，该商品明细将恢复人工操作。确认重新打开？',
+      `${action}订单`,
+      { type: isManuallyClosed ? 'warning' : 'info', confirmButtonText: action, cancelButtonText: '取消' },
+    );
+    closureBusy.value = true;
+    const updated = await orderApi.updateClosure(row.id, row.version, isManuallyClosed);
+    Object.assign(row, updated);
+    table.value?.syncSelection();
+    ElMessage.success(isManuallyClosed ? '订单已关闭' : '订单已重新打开');
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close')
+      ElMessage.error(error?.response?.data?.message || error?.message || '订单状态更新失败');
+  } finally {
+    closureBusy.value = false;
+  }
+}
+async function batchOrderClosure(isManuallyClosed) {
+  if (!closureAllowed.value || closureBusy.value) return;
+  const targets = selected.value.filter((row) => Boolean(row.isManuallyClosed) !== isManuallyClosed);
+  if (!targets.length) return ElMessage.warning(`请选择需要${isManuallyClosed ? '关闭' : '打开'}的订单`);
+  if (targets.length > 500) return ElMessage.warning('单次最多操作 500 条商品明细');
+  const action = isManuallyClosed ? '批量关闭' : '批量打开';
+  try {
+    await ElMessageBox.confirm(
+      `将${action} ${targets.length} 条商品明细。${isManuallyClosed ? '仅采购失败、砍单或不可分配订单可以关闭；任一不符合时整批不提交。' : '确认恢复所选已关闭订单的人工操作？'}`,
+      action,
+      { type: isManuallyClosed ? 'warning' : 'info', confirmButtonText: action, cancelButtonText: '取消' },
+    );
+    closureBusy.value = true;
+    const result = await orderApi.updateClosures(
+      targets.map(({ id, version }) => ({ id, version })),
+      isManuallyClosed,
+    );
+    table.value?.clearSelection();
+    await refresh();
+    ElMessage.success(`已${isManuallyClosed ? '关闭' : '打开'} ${result.updated} 条商品明细`);
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close')
+      ElMessage.error(error?.response?.data?.message || error?.message || '批量更新失败');
+  } finally {
+    closureBusy.value = false;
+  }
 }
 const columnDialog = ref(false);
 const columnsOpening = ref(false);
@@ -182,7 +239,7 @@ function openLossMark(items, value) {
   if (loading.value) return;
   if (!items.length || items.length > 500) return ElMessage.warning('请选择 1 至 500 条商品明细');
   if (items.some((item) => !canEditOrder(item)))
-    return ElMessage.warning('WFS 订单不能修改亏损标记');
+    return ElMessage.warning(`${orderReadOnlyMessage(items.find((item) => !canEditOrder(item)))}，请重新选择`);
   lossItems.value = items.map(({ id, version }) => ({ id, version }));
   lossValue.value = value;
 }
@@ -198,7 +255,7 @@ function openFollowupDialog() {
   if (!selected.value.length) return ElMessage.warning('请先勾选商品明细');
   if (selected.value.length > 500) return ElMessage.warning('单次最多修改 500 条商品明细');
   if (selected.value.some((item) => !canEditOrder(item)))
-    return ElMessage.warning('WFS 订单不能修改跟单备注，请重新选择');
+    return ElMessage.warning(`${orderReadOnlyMessage(selected.value.find((item) => !canEditOrder(item)))}，请重新选择`);
   followupItems.value = selected.value.map(({ id, version }) => ({ id, version }));
 }
 async function followupSaved() {
@@ -226,6 +283,8 @@ const activeAdvancedFilters = computed(
       'reviewStatus',
       'supplierAssignmentStatus',
       'afterSales',
+      'channelChanged',
+      'isManuallyClosed',
       'settlement',
       'startDate',
       'endDate',
@@ -375,7 +434,7 @@ async function openStatusDialog(field = 'orderStatus') {
   if (field === 'purchaseStatus' && !procurementAllowed.value) return;
   if (statusOpening.value || statusBusy.value) return;
   if (selected.value.some((item) => !canEditOrder(item)))
-    return ElMessage.warning('WFS 订单不能修改状态，请重新选择');
+    return ElMessage.warning(`${orderReadOnlyMessage(selected.value.find((item) => !canEditOrder(item)))}，请重新选择`);
   statusItems.value = selected.value.map(({ id, version }) => ({ id, version }));
   if (!statusItems.value.length) return ElMessage.warning('请先勾选商品明细');
   if (statusItems.value.length > 500) return ElMessage.warning('单次最多更改 500 条商品明细');
@@ -478,6 +537,22 @@ async function submitStatus() {
             :disabled="!selected.length || loading || statusBusy"
             @click="openStatusDialog('purchaseStatus')"
             >批量更改采购状态</el-button
+          >
+          <el-button
+            v-if="closureAllowed"
+            type="danger"
+            plain
+            :loading="closureBusy"
+            :disabled="!selected.some((row) => !row.isManuallyClosed) || loading"
+            @click="batchOrderClosure(true)"
+            >批量关闭订单</el-button
+          >
+          <el-button
+            v-if="closureAllowed"
+            :loading="closureBusy"
+            :disabled="!selected.some((row) => row.isManuallyClosed) || loading"
+            @click="batchOrderClosure(false)"
+            >批量打开订单</el-button
           >
           <!-- 保留 Excel 订单导入代码，暂不开放入口。
           <el-button type="primary" :icon="Upload" @click="router.push('/imports/new')">导入订单</el-button>
@@ -724,6 +799,10 @@ async function submitStatus() {
               value="empty" /></el-select
           ><el-select v-model="filters.afterSales" placeholder="是否采购售后" clearable
             ><el-option label="是" value="是" /><el-option label="否" value="否" /></el-select
+          ><el-select v-model="filters.channelChanged" placeholder="是否渠道变更" clearable
+            ><el-option label="是" value="是" /><el-option label="否" value="否" /></el-select
+          ><el-select v-model="filters.isManuallyClosed" placeholder="是否关闭订单" clearable
+            ><el-option label="已关闭" value="true" /><el-option label="未关闭" value="false" /></el-select
           ><el-select v-model="filters.settlement" placeholder="结算情况" clearable
             ><el-option label="已结算" value="已结算" /><el-option
               label="未结算"
@@ -849,6 +928,7 @@ async function submitStatus() {
           :loading="loading"
           :show-operations="operationsOpen"
           :can-assign="assignmentAllowed"
+          :can-close="closureAllowed"
           :warning-now="warningNow"
           @selection-change="selected = $event"
           @edit="edit"
@@ -856,6 +936,7 @@ async function submitStatus() {
           @after-sale="openAfterSale"
           @channel-change="openChannelChange"
           @loss-mark="(row) => openLossMark([row], !row.isLoss)"
+          @closure="changeOrderClosure"
         />
       </div>
       <div class="table-footer">

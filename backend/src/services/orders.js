@@ -13,6 +13,7 @@ import { filterValues } from '../lib/filter-values.js';
 import { RETURN_STATUSES } from './walmart/returns.js';
 import { shippingWindow } from '../lib/shipping-window.js';
 import { assertOrderEditable } from '../lib/order-write-policy.js';
+import { assertOrderOpen } from '../lib/order-closure.js';
 import {
   orderScope,
   assertItemAccess,
@@ -94,6 +95,7 @@ export async function upsertImported(patch, transaction, actor, target = undefin
   parts.item.addressKey = addressKey({ ...existing?.toJSON(), ...parts.item });
   if (Object.hasOwn(parts.item, 'walmartSku')) parts.item.sku = parts.item.walmartSku;
   if (existing) {
+    if (!options.walmartSync) assertOrderOpen(existing);
     const identity = {
       orderIdentityKey: orderIdentityKey({ ...existing.toJSON(), ...parts.item }),
       ...(Object.hasOwn(patch, 'purchaseChannel') ? { purchaseChannelKey } : {}),
@@ -232,6 +234,19 @@ export function buildFilters(query, now = Date.now(), user) {
   if (query.afterSales !== undefined && query.afterSales !== '') {
     assert(['是', '否'].includes(query.afterSales), '是否采购售后筛选无效');
     where['$purchaseAfterSale.id$'] = query.afterSales === '是' ? { [Op.ne]: null } : null;
+  }
+  if (query.channelChanged !== undefined && query.channelChanged !== '') {
+    assert(['是', '否'].includes(query.channelChanged), '是否渠道变更筛选无效');
+    const exists =
+      'EXISTS (SELECT 1 FROM channel_change_tickets AS channel_ticket WHERE channel_ticket.itemId = OrderItem.id)';
+    where[Op.and] = [
+      ...(where[Op.and] || []),
+      literal(query.channelChanged === '是' ? exists : `NOT ${exists}`),
+    ];
+  }
+  if (query.isManuallyClosed !== undefined && query.isManuallyClosed !== '') {
+    assert(['true', 'false', true, false].includes(query.isManuallyClosed), '是否关闭订单筛选无效');
+    where.isManuallyClosed = query.isManuallyClosed === true || query.isManuallyClosed === 'true';
   }
   if (query.cancellationIntent !== undefined && query.cancellationIntent !== '') {
     assert(['requested', 'not_requested'].includes(query.cancellationIntent), '取消申请筛选无效');

@@ -37,3 +37,4 @@ export function canViewAllActivity(role) {
 
 export const canAssignChannel = (role) => ['admin', 'purchasing'].includes(role);
 export const canEditPurchaseNotes = canAssignChannel;
+export const canCloseOrders = (role) => ['admin', 'supervisor', 'purchasing'].includes(role);

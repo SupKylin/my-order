@@ -482,45 +482,46 @@ export async function replyChannelChange(id, input, user) {
 }
 export async function changeChannelTicketStatus(id, input, user) {
   assert(['open', 'completed'].includes(input?.status), '工单状态无效');
-  return db.transaction(async (transaction) => {
-    const { ticket, item } = await lockedTicket(id, user, transaction);
-    checkVersion(ticket, input);
-    assert(ticket.status !== input.status, '工单状态未发生变化', 409);
-    if (input.status === 'open')
-      assert(
-        !(await Ticket.findOne({
-          where: { openItemId: item.id },
-          transaction,
-          lock: transaction.LOCK.UPDATE,
-        })),
-        '该商品已有其他未关闭工单，请先处理该工单',
-        409,
-      );
-    const now = new Date(),
-      closed = input.status === 'completed';
-    await ticket.update(
-      {
-        status: input.status,
-        openItemId: closed ? null : item.id,
-        completedAt: closed ? now : null,
-        lastActivityAt: now,
-        version: ticket.version + 1,
-      },
-      { transaction },
+  return db.transaction((transaction) => changeStatusInTransaction(id, input, user, transaction));
+}
+async function changeStatusInTransaction(id, input, user, transaction) {
+  const { ticket, item } = await lockedTicket(id, user, transaction);
+  checkVersion(ticket, input);
+  assert(ticket.status !== input.status, '工单状态未发生变化', 409);
+  if (input.status === 'open')
+    assert(
+      !(await Ticket.findOne({
+        where: { openItemId: item.id },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      })),
+      '该商品已有其他未关闭工单，请先处理该工单',
+      409,
     );
-    await addRecord(
-      ticket,
-      user,
-      {
-        kind: closed ? 'completed' : 'reopened',
-        content: closed ? '关闭渠道变更工单' : '重新打开渠道变更工单',
-        images: [],
-        requestId: randomUUID(),
-      },
-      transaction,
-    );
-    return { id: ticket.id, itemId: item.id, status: ticket.status };
-  });
+  const now = new Date(),
+    closed = input.status === 'completed';
+  await ticket.update(
+    {
+      status: input.status,
+      openItemId: closed ? null : item.id,
+      completedAt: closed ? now : null,
+      lastActivityAt: now,
+      version: ticket.version + 1,
+    },
+    { transaction },
+  );
+  await addRecord(
+    ticket,
+    user,
+    {
+      kind: closed ? 'completed' : 'reopened',
+      content: closed ? '关闭渠道变更工单' : '重新打开渠道变更工单',
+      images: [],
+      requestId: randomUUID(),
+    },
+    transaction,
+  );
+  return { id: ticket.id, itemId: item.id, status: ticket.status };
 }
 export async function applyChannelChange(id, input, user) {
   requirePermission(user, 'assign-channel');
@@ -529,6 +530,24 @@ export async function applyChannelChange(id, input, user) {
 
 export async function batchApplyChannelChanges(input, user) {
   requirePermission(user, 'assign-channel');
+  return batchTickets(input, user, (ticket, version, transaction) =>
+    applyInTransaction(
+      ticket.id,
+      { version, targetChannels: input.targetChannels, purchaseStatus: input.purchaseStatus },
+      user,
+      transaction,
+      true,
+    ),
+  );
+}
+
+export async function batchCloseChannelChanges(input, user) {
+  return batchTickets(input, user, (ticket, version, transaction) =>
+    changeStatusInTransaction(ticket.id, { version, status: 'completed' }, user, transaction),
+  );
+}
+
+async function batchTickets(input, user, action) {
   requirePermission(user, permission);
   const entries = input?.items;
   assert(
@@ -561,13 +580,7 @@ export async function batchApplyChannelChanges(input, user) {
     // 与其他订单批量写入一致，按商品ID锁定，避免跨页勾选顺序造成死锁。
     tickets.sort((a, b) => a.itemId - b.itemId || a.id - b.id);
     for (const ticket of tickets) {
-      await applyInTransaction(
-        ticket.id,
-        { version: versions.get(ticket.id), targetChannels: input.targetChannels },
-        user,
-        transaction,
-        true,
-      );
+      await action(ticket, versions.get(ticket.id), transaction);
     }
     return { updated: tickets.length };
   });
@@ -595,7 +608,15 @@ async function applyInTransaction(id, input, user, transaction, strict = false) 
   assert(!sameChannels(purchase.purchaseChannel, target), '目标采购渠道与当前渠道相同，无需变更');
   assert(purchase.allocatable === '是', '商品尚未审核或不可分配，请先将是否可分配设置为“是”');
   const executedBefore = purchase.toJSON();
-  let patch = { purchaseChannel: target, purchaseStatus: null };
+  const statusPatch = validatePatch(
+    { purchaseStatus: input?.purchaseStatus ?? null },
+    {
+      fieldDefinitions: (await getFieldDefinitions(transaction)).filter(
+        (field) => field.key === 'purchaseStatus',
+      ),
+    },
+  );
+  let patch = { purchaseChannel: target, ...statusPatch };
   if (ticket.targetPurchase) {
     assert(
       ticket.beforePurchase &&
