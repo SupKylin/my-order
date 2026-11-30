@@ -250,6 +250,10 @@ export function buildFilters(query, now = Date.now(), user) {
     assert(['true', 'false', true, false].includes(query.isManuallyClosed), '是否关闭订单筛选无效');
     where.isManuallyClosed = query.isManuallyClosed === true || query.isManuallyClosed === 'true';
   }
+  if (query.isLoss !== undefined && query.isLoss !== '') {
+    assert(['true', 'false', true, false].includes(query.isLoss), '是否亏损筛选无效');
+    where.isLoss = query.isLoss === true || query.isLoss === 'true';
+  }
   if (query.cancellationIntent !== undefined && query.cancellationIntent !== '') {
     assert(['requested', 'not_requested'].includes(query.cancellationIntent), '取消申请筛选无效');
     // 与红色提示一致：已确认且有取消意向。反向筛选包含其他状态和空状态。
