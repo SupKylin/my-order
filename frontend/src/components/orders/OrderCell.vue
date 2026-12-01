@@ -16,6 +16,13 @@ const props = defineProps({
   warningNow: { type: Number, required: true },
 });
 const emit = defineEmits(['tracking']);
+const customReasons = computed(() => {
+  const review = props.row.customTracking;
+  if (!review) return [];
+  return review.upcoming && props.warningNow >= review.upcoming.at
+    ? [...review.reasons, review.upcoming.reason]
+    : review.reasons;
+});
 const trackingWarning = computed(() => purchaseWarning(props.row, props.warningNow));
 const showCancellationIntent = computed(
   () => props.row.platformOrderStatus === '已确认' && props.row.walmart?.intentToCancel === true,
@@ -25,6 +32,12 @@ const value = computed(() => props.row[props.field.key]);
 const imageList = computed(() => parseImageValues(value.value));
 const imagePreviewUrls = computed(() => imageList.value.map((path) => meta.imageUrl(path)));
 const shippingHours = computed(() => shippingRemainingHours(value.value, props.warningNow));
+const logisticsTagTypes = {
+  待发货: 'warning',
+  在途中: 'primary',
+  已送达: 'success',
+  物流异常: 'danger',
+};
 const factorLabels = { low: '低', medium: '平', high: '高' };
 const purchaseTag = computed(() => {
   const status = value.value;
@@ -39,12 +52,39 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
     v-if="field.key === 'orderNumber'"
     class="order-number-cell"
     :class="{
+      'has-logistics-status': Boolean(row.logisticsStatus),
       'has-cancellation-intent': showCancellationIntent,
       'has-channel-change': Boolean(row.channelChangeTicket),
     }"
   >
-    <span class="mono order-number-text">{{ value ?? '—' }}</span>
+    <div v-if="row.logisticsStatus" class="order-number-summary">
+      <el-button
+        v-if="row.logisticsStatus === '待注册'"
+        type="warning"
+        plain
+        size="small"
+        title="打开物流详情，手动注册运单"
+        @click.stop="emit('tracking', row)"
+        >待注册</el-button
+      >
+      <el-tag v-else :type="logisticsTagTypes[row.logisticsStatus] || 'info'" size="small">
+        {{ row.logisticsStatus }}
+      </el-tag>
+      <span class="mono order-number-text">{{ value ?? '—' }}</span>
+    </div>
+    <span v-else class="mono order-number-text">{{ value ?? '—' }}</span>
     <el-tag v-if="row.isManuallyClosed" type="danger" effect="dark" size="small">已关闭</el-tag>
+    <el-tooltip v-if="customReasons.length" :content="customReasons.join('；')" placement="top">
+      <el-tag type="danger" size="small" tabindex="0">需要申请定制</el-tag>
+    </el-tooltip>
+    <el-button
+      v-if="row.customTracking?.pendingRegistration && row.logisticsStatus !== '待注册'"
+      type="warning"
+      link
+      size="small"
+      @click.stop="emit('tracking', row)"
+      >物流待注册</el-button
+    >
     <el-tag v-if="row.isLoss" type="danger" effect="dark" size="small">亏损</el-tag>
     <span v-if="showCancellationIntent" class="cancellation-intent-badge">
       <el-tag
@@ -215,6 +255,20 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
 </template>
 
 <style scoped>
+.order-number-cell.has-logistics-status {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.order-number-summary {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  max-width: 100%;
+  min-width: 0;
+}
+.order-number-summary .order-number-text {
+  max-width: 100%;
+}
 .tracking-number-cell {
   display: flex;
   flex-direction: column;

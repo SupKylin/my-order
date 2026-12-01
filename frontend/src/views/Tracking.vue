@@ -5,12 +5,16 @@ import { orderApi } from '../api/orders';
 import { useAuth } from '../stores/auth';
 import TrackingDialog from '../components/orders/TrackingDialog.vue';
 
+import DeliveryEstimate from '../components/orders/DeliveryEstimate.vue';
+
 const auth = useAuth();
 const isAdmin = computed(() => auth.user?.role === 'admin');
 const tab = ref('shipments');
 const pageContainer = ref(null);
 const draft = ref('');
 const query = ref('');
+const needsCustom = ref('');
+const appliedNeedsCustom = ref('');
 const rows = ref([]);
 const total = ref(0);
 const page = ref(1);
@@ -25,6 +29,7 @@ async function loadShipments() {
   try {
     const result = await orderApi.trackingItems({
       q: query.value,
+      needsCustom: appliedNeedsCustom.value,
       page: page.value,
       pageSize: pageSize.value,
     });
@@ -42,6 +47,7 @@ function changePage() {
 }
 
 function searchShipments() {
+  appliedNeedsCustom.value = needsCustom.value;
   query.value = draft.value.trim();
   page.value = 1;
   loadShipments();
@@ -84,6 +90,19 @@ onMounted(loadShipments);
             @keyup.enter="searchShipments"
             @clear="resetShipments"
           />
+          <el-select
+            v-model="needsCustom"
+            aria-label="需要定制"
+            placeholder="需要定制"
+            clearable
+            style="width: 155px"
+            @change="searchShipments"
+          >
+            <el-option label="全部" value="" /><el-option label="需要定制" value="true" /><el-option
+              label="未标记定制"
+              value="false"
+            />
+          </el-select>
           <el-button type="primary" :icon="Search" :loading="loading" @click="searchShipments"
             >查询</el-button
           >
@@ -95,8 +114,24 @@ onMounted(loadShipments);
               <span class="tracking-number">{{ row.trackingNumber }}</span>
             </template>
           </el-table-column>
+          <el-table-column label="物流状态" prop="logisticsStatus" width="100" />
           <el-table-column label="物流公司" min-width="155" show-overflow-tooltip>
             <template #default="{ row }">{{ row.carrierName || '待识别' }}</template>
+          </el-table-column>
+          <el-table-column label="预计送达时间" min-width="230">
+            <template #default="{ row }"
+              ><DeliveryEstimate :estimate="row.estimatedDelivery"
+            /></template>
+          </el-table-column>
+          <el-table-column label="实际送达时间" min-width="205">
+            <template #default="{ row }">{{
+              row.actualDelivery || (row.delivered ? '已签收，时间未提供' : '暂无签收时间')
+            }}</template>
+          </el-table-column>
+          <el-table-column label="实际送达地址" min-width="235" show-overflow-tooltip>
+            <template #default="{ row }">{{
+              row.actualDeliveryAddress || (row.delivered ? '已签收，地址未提供' : '暂无签收地址')
+            }}</template>
           </el-table-column>
           <el-table-column label="订单号" prop="orderNumber" min-width="170" />
           <el-table-column label="店铺" prop="shopName" min-width="130" />
@@ -134,11 +169,12 @@ onMounted(loadShipments);
       <el-tab-pane v-if="isAdmin" label="接口文档" name="docs">
         <div class="tracking-doc-detail">
           <h2>17TRACK Tracking API v2.4</h2>
-          <p>点击“注册追踪”后，再刷新查看物流状态。注册后可能需要数分钟才有结果。</p>
+          <p>注册成功后会自动查询轨迹，承运商可能需要数分钟才会返回结果。</p>
           <p>密钥由管理员配置在服务器，测试环境使用独立密钥。注册会消耗 17TRACK 账号额度。</p>
           <p>
-            承运商无法自动识别时，可在注册框填写官方承运商编码。需要邮编等附加资料时，请到 17TRACK
-            控制台补充。
+            12
+            位纯数字内部单号默认使用联邦快递（FedEx）。其他单号自动识别；识别失败时，搜索物流公司的中文或英文名称，选中后点击“配对并查询”。需要邮编等附加资料时，请到
+            17TRACK 控制台补充。
           </p>
           <p>
             <a href="https://api.17track.net/en/doc" target="_blank" rel="noopener noreferrer"
@@ -167,6 +203,7 @@ onMounted(loadShipments);
       v-if="selected"
       :item="selected"
       @carrier="updateCarrier"
+      @delivery="loadShipments"
       @close="selected = null"
     />
   </div>

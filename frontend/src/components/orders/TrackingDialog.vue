@@ -1,17 +1,35 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, shallowRef } from 'vue';
 import { Refresh, Van } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { orderApi } from '../../api/orders';
 
+import DeliveryEstimate from './DeliveryEstimate.vue';
+
 const props = defineProps({ item: { type: Object, required: true } });
-const emit = defineEmits(['close', 'carrier']);
+const emit = defineEmits(['close', 'carrier', 'delivery']);
 const loading = ref(false);
 const registering = ref(false);
 const result = ref(null);
 const error = ref('');
+const lookupFailed = ref(false);
 const registrationError = ref('');
-const carrier = ref('');
+const carrier = ref(null);
+const carriers = shallowRef([]);
+const loadingCarriers = ref(false);
+const carrierRequired = ref(false);
+
+async function loadCarriers() {
+  if (carriers.value.length || loadingCarriers.value) return;
+  loadingCarriers.value = true;
+  try {
+    carriers.value = await orderApi.trackingCarriers();
+  } catch {
+    // 请求错误由 API 层提示，重新打开下拉框时可重试。
+  } finally {
+    loadingCarriers.value = false;
+  }
+}
 const carrierName = ref(props.item.carrierName || '');
 function showCarrier(result) {
   if (!result.carrierName) return;
@@ -35,11 +53,19 @@ const statusText = (status) => statusLabels[status] || status || '暂无状态';
 async function load() {
   loading.value = true;
   error.value = '';
+  lookupFailed.value = false;
   try {
     result.value = await orderApi.tracking(props.item.id);
+    registrationError.value = '';
+    carrierRequired.value = result.value.needsCarrier;
+    carrier.value = carrierRequired.value ? null : result.value.suggestedCarrier;
+    if (result.value.canRegister) loadCarriers();
     showCarrier(result.value);
+    emit('delivery');
   } catch (cause) {
     result.value = null;
+    lookupFailed.value = cause.response?.status === 502;
+    if (lookupFailed.value) emit('delivery');
     error.value = cause.response?.data?.message || '物流信息查询失败';
   } finally {
     loading.value = false;
@@ -47,22 +73,12 @@ async function load() {
 }
 
 async function register() {
-  const carrierCode = carrier.value.trim();
-  if (
-    carrierCode &&
-    (!/^\d+$/.test(carrierCode) ||
-      !Number.isSafeInteger(Number(carrierCode)) ||
-      Number(carrierCode) <= 0)
-  ) {
-    ElMessage.warning('承运商编码必须是正整数');
-    return;
-  }
   registrationError.value = '';
   registering.value = true;
   try {
     const registration = await orderApi.registerTracking(
       props.item.id,
-      carrierCode ? { carrier: Number(carrierCode) } : {},
+      carrier.value ? { carrier: carrier.value } : {},
     );
     showCarrier(registration);
     if (registration.accepted) {
@@ -73,8 +89,14 @@ async function register() {
       );
       await load();
     } else {
+      if (registration.needsCarrier) {
+        carrierRequired.value = true;
+        carrier.value = null;
+      }
       registrationError.value = registration.rejection?.message || '17TRACK 未接受该运单';
     }
+  } catch (cause) {
+    registrationError.value = cause.response?.data?.message || '注册追踪失败，请稍后重试';
   } finally {
     registering.value = false;
   }
@@ -101,6 +123,30 @@ onMounted(load);
         >刷新</el-button
       >
     </div>
+    <dl class="tracking-delivery">
+      <dt>物流状态</dt>
+      <dd>{{ lookupFailed ? '物流异常' : (result || item).logisticsStatus || '待查询' }}</dd>
+      <dt>预计送达时间</dt>
+      <dd><DeliveryEstimate :estimate="(result || item).estimatedDelivery" /></dd>
+      <dt>实际送达时间</dt>
+      <dd>
+        {{
+          (result || item).actualDelivery ||
+          ((result || item).delivered ? '已签收，时间未提供' : '暂无签收时间')
+        }}
+      </dd>
+      <dt>实际送达地址</dt>
+      <dd>
+        {{
+          (result || item).actualDeliveryAddress ||
+          (shipments.length > 1
+            ? '见各承运商轨迹'
+            : (result || item).delivered
+              ? '已签收，地址未提供'
+              : '暂无签收地址')
+        }}
+      </dd>
+    </dl>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <div v-else-if="loading && !result" v-loading="true" class="tracking-loading" />
     <template v-else-if="result">
@@ -118,6 +164,12 @@ onMounted(load);
                 ? '承运商编码 ' + shipment.localLogisticsInfo.courierCode
                 : '待识别')
             }}</span>
+          </div>
+          <div
+            v-if="shipments.length > 1 && shipment.actualDeliveryAddress"
+            class="shipment-address"
+          >
+            实际送达地址：{{ shipment.actualDeliveryAddress }}
           </div>
           <div v-if="shipment.lastTrackingTime" class="muted">
             最近更新：{{ shipment.lastTrackingTime }}
@@ -139,40 +191,59 @@ onMounted(load);
           <div v-else class="muted tracking-empty">暂无物流轨迹</div>
         </section>
       </template>
-      <div v-else class="tracking-unregistered">
-        <el-empty description="17TRACK 暂无该运单的追踪记录" :image-size="80" />
-        <el-input
-          v-if="result.canRegister"
+      <el-empty v-else description="17TRACK 暂无该运单的追踪记录" :image-size="80" />
+      <div v-if="result.canRegister" class="tracking-unregistered">
+        <el-select-v2
           v-model="carrier"
-          placeholder="承运商编码（选填，默认自动识别）"
-          aria-label="承运商编码"
-          class="carrier-input"
+          :options="carriers"
+          :loading="loadingCarriers"
+          :disabled="loading || registering"
+          filterable
+          :clearable="!result.suggestedCarrier"
+          aria-label="选择物流公司"
+          :placeholder="carrierRequired ? '搜索并选择物流公司' : '自动识别，也可搜索物流公司'"
+          no-match-text="没有匹配的物流公司"
+          @visible-change="(open) => open && loadCarriers()"
         />
         <el-button
-          v-if="result.canRegister"
           type="primary"
           :icon="Van"
           :loading="registering"
-          :disabled="loading"
+          :disabled="loading || (carrierRequired && !carrier)"
           @click="register"
-          >注册追踪</el-button
+          >{{ carrier || carrierRequired ? '配对并查询' : '注册追踪' }}</el-button
         >
-        <el-alert
-          v-if="registrationError"
-          :title="registrationError"
-          type="warning"
-          :closable="false"
-          show-icon
-        />
-        <div v-if="result.rejected?.length" class="muted">
-          {{ result.rejected[0].error?.msg }}
-        </div>
+      </div>
+      <el-alert
+        v-if="registrationError"
+        :title="registrationError"
+        type="warning"
+        :closable="false"
+        show-icon
+      />
+      <div v-else-if="result.rejected?.length" class="muted">
+        {{ result.rejected[0].error?.msg }}
       </div>
     </template>
   </el-dialog>
 </template>
 
 <style scoped>
+.tracking-delivery {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+}
+.tracking-delivery dt {
+  color: var(--el-text-color-secondary);
+}
+.shipment-address {
+  overflow-wrap: anywhere;
+}
+.tracking-delivery dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .tracking-dialog-header,
 .tracking-status {
   display: flex;
@@ -205,10 +276,14 @@ onMounted(load);
   min-height: 140px;
 }
 .tracking-unregistered {
-  text-align: center;
-}
-.carrier-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 12px;
+}
+.tracking-unregistered :deep(.el-select-v2) {
+  min-width: 0;
+  flex: 1;
 }
 .tracking-empty {
   margin: 18px 0;

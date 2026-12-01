@@ -118,8 +118,13 @@ export const TrackingCarrier = db.define(
   {
     trackingNumber: { type: DataTypes.STRING(50), primaryKey: true },
     registeredCode: DataTypes.INTEGER.UNSIGNED,
+    pairedCode: DataTypes.INTEGER.UNSIGNED,
+    scan: DataTypes.JSON,
     estimated: DataTypes.BOOLEAN,
     providers: DataTypes.JSON,
+    delivery: DataTypes.JSON,
+    deliveryCarrier: DataTypes.INTEGER.UNSIGNED,
+    transitDays: DataTypes.INTEGER.UNSIGNED,
   },
   { tableName: 'tracking_carriers' },
 );

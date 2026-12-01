@@ -1,3 +1,4 @@
+import { migrateTrackingDelivery } from '../src/migrations/tracking-delivery.js';
 import mysql from 'mysql2/promise';
 import { migratePurchaseStatistics } from '../src/services/purchase-statistics/model.js';
 import { migrateHome } from '../src/services/home/model.js';
@@ -66,6 +67,7 @@ try {
   await migrateDictionaries();
   await migrateStores();
   await migrateOrderFields();
+  await migrateTrackingDelivery();
   await migrateWalmart();
   await migratePermissionsAudit();
   await migrateHome();

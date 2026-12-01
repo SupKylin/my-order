@@ -180,7 +180,11 @@ async function changeOrderClosure(row, isManuallyClosed) {
         ? '关闭后将禁止对该商品明细进行人工操作，仅 Walmart 官方订单状态仍可同步。确认关闭？'
         : '重新打开后，该商品明细将恢复人工操作。确认重新打开？',
       `${action}订单`,
-      { type: isManuallyClosed ? 'warning' : 'info', confirmButtonText: action, cancelButtonText: '取消' },
+      {
+        type: isManuallyClosed ? 'warning' : 'info',
+        confirmButtonText: action,
+        cancelButtonText: '取消',
+      },
     );
     closureBusy.value = true;
     const updated = await orderApi.updateClosure(row.id, row.version, isManuallyClosed);
@@ -196,15 +200,22 @@ async function changeOrderClosure(row, isManuallyClosed) {
 }
 async function batchOrderClosure(isManuallyClosed) {
   if (!closureAllowed.value || closureBusy.value) return;
-  const targets = selected.value.filter((row) => Boolean(row.isManuallyClosed) !== isManuallyClosed);
-  if (!targets.length) return ElMessage.warning(`请选择需要${isManuallyClosed ? '关闭' : '打开'}的订单`);
+  const targets = selected.value.filter(
+    (row) => Boolean(row.isManuallyClosed) !== isManuallyClosed,
+  );
+  if (!targets.length)
+    return ElMessage.warning(`请选择需要${isManuallyClosed ? '关闭' : '打开'}的订单`);
   if (targets.length > 500) return ElMessage.warning('单次最多操作 500 条商品明细');
   const action = isManuallyClosed ? '批量关闭' : '批量打开';
   try {
     await ElMessageBox.confirm(
       `将${action} ${targets.length} 条商品明细。${isManuallyClosed ? '仅采购失败、砍单或不可分配订单可以关闭；任一不符合时整批不提交。' : '确认恢复所选已关闭订单的人工操作？'}`,
       action,
-      { type: isManuallyClosed ? 'warning' : 'info', confirmButtonText: action, cancelButtonText: '取消' },
+      {
+        type: isManuallyClosed ? 'warning' : 'info',
+        confirmButtonText: action,
+        cancelButtonText: '取消',
+      },
     );
     closureBusy.value = true;
     const result = await orderApi.updateClosures(
@@ -243,7 +254,9 @@ function openLossMark(items, value) {
   if (loading.value) return;
   if (!items.length || items.length > 500) return ElMessage.warning('请选择 1 至 500 条商品明细');
   if (items.some((item) => !canEditOrder(item)))
-    return ElMessage.warning(`${orderReadOnlyMessage(items.find((item) => !canEditOrder(item)))}，请重新选择`);
+    return ElMessage.warning(
+      `${orderReadOnlyMessage(items.find((item) => !canEditOrder(item)))}，请重新选择`,
+    );
   lossItems.value = items.map(({ id, version }) => ({ id, version }));
   lossValue.value = value;
 }
@@ -259,7 +272,9 @@ function openFollowupDialog() {
   if (!selected.value.length) return ElMessage.warning('请先勾选商品明细');
   if (selected.value.length > 500) return ElMessage.warning('单次最多修改 500 条商品明细');
   if (selected.value.some((item) => !canEditOrder(item)))
-    return ElMessage.warning(`${orderReadOnlyMessage(selected.value.find((item) => !canEditOrder(item)))}，请重新选择`);
+    return ElMessage.warning(
+      `${orderReadOnlyMessage(selected.value.find((item) => !canEditOrder(item)))}，请重新选择`,
+    );
   followupItems.value = selected.value.map(({ id, version }) => ({ id, version }));
 }
 async function followupSaved() {
@@ -290,6 +305,7 @@ const activeAdvancedFilters = computed(
       'channelChanged',
       'isManuallyClosed',
       'isLoss',
+      'needsCustom',
       'settlement',
       'startDate',
       'endDate',
@@ -439,7 +455,9 @@ async function openStatusDialog(field = 'orderStatus') {
   if (field === 'purchaseStatus' && !procurementAllowed.value) return;
   if (statusOpening.value || statusBusy.value) return;
   if (selected.value.some((item) => !canEditOrder(item)))
-    return ElMessage.warning(`${orderReadOnlyMessage(selected.value.find((item) => !canEditOrder(item)))}，请重新选择`);
+    return ElMessage.warning(
+      `${orderReadOnlyMessage(selected.value.find((item) => !canEditOrder(item)))}，请重新选择`,
+    );
   statusItems.value = selected.value.map(({ id, version }) => ({ id, version }));
   if (!statusItems.value.length) return ElMessage.warning('请先勾选商品明细');
   if (statusItems.value.length > 500) return ElMessage.warning('单次最多更改 500 条商品明细');
@@ -807,11 +825,27 @@ async function submitStatus() {
           ><el-select v-model="filters.channelChanged" placeholder="是否渠道变更" clearable
             ><el-option label="是" value="是" /><el-option label="否" value="否" /></el-select
           ><el-select v-model="filters.isManuallyClosed" placeholder="是否关闭订单" clearable
-            ><el-option label="已关闭" value="true" /><el-option label="未关闭" value="false" /></el-select
-          ><el-select v-model="filters.isLoss" aria-label="是否亏损" placeholder="是否亏损" clearable
+            ><el-option label="已关闭" value="true" /><el-option
+              label="未关闭"
+              value="false" /></el-select
+          ><el-select
+            v-model="filters.isLoss"
+            aria-label="是否亏损"
+            placeholder="是否亏损"
+            clearable
             ><el-option label="全部" value="" /><el-option label="是" value="true" /><el-option
               label="否"
               value="false" /></el-select
+          ><el-select
+            v-model="filters.needsCustom"
+            aria-label="需要定制"
+            placeholder="需要定制"
+            clearable
+          >
+            <el-option label="全部" value="" /><el-option label="需要定制" value="true" /><el-option
+              label="未标记定制"
+              value="false"
+            /> </el-select
           ><el-select v-model="filters.settlement" placeholder="结算情况" clearable
             ><el-option label="已结算" value="已结算" /><el-option
               label="未结算"
@@ -965,7 +999,12 @@ async function submitStatus() {
     </section>
   </div>
   <OrderEditor v-if="editor" v-model="editor" :item="editing" @saved="refresh" />
-  <TrackingDialog v-if="trackingItem" :item="trackingItem" @close="trackingItem = null" />
+  <TrackingDialog
+    v-if="trackingItem"
+    :item="trackingItem"
+    @delivery="load"
+    @close="trackingItem = null"
+  />
   <LossMarkDialog
     v-if="lossItems"
     :items="lossItems"

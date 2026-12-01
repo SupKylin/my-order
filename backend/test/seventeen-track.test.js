@@ -136,10 +136,97 @@ test('轨迹响应限制条数，供应商拒绝原因翻译并保留数字错�
     },
   });
   assert.equal(shipment.localLogisticsInfo.trackingDetails.length, 200);
-  assert.match(trackingError({ code: -18019903 }).message, /承运商编码/);
+  assert.match(trackingError({ code: -18019903 }).message, /选择物流公司/);
   assert.match(trackingError({ code: -18019908 }).message, /额度/);
   assert.deepEqual(trackingError({ code: -999, message: 'private-data' }), {
     code: -999,
     message: '17TRACK 请求未成功（-999）',
   });
+});
+
+test('签收时间取明确签收节点并保留时区，发货起点优先使用揽收日期', async () => {
+  const { deliverySnapshot, deliveryDisplay } = await import('../src/lib/tracking-delivery.js');
+  const info = {
+    latest_status: { status: 'Delivered' },
+    latest_event: { time_iso: '2026-12-27T14:00:00Z' },
+    tracking: {
+      providers: [
+        {
+          events: [
+            {
+              sub_status: 'Delivered_Other',
+              time_raw: { date: '2026-12-15', time: '18:04:05', timezone: '-05:00' },
+            },
+          ],
+        },
+      ],
+    },
+    milestone: [{ key_stage: 'PickedUp', time_iso: '2026-12-02T02:00:00+08:00' }],
+  };
+  const snap = deliverySnapshot(info, null);
+  assert.equal(snap.delivery.actual, '2026-12-15T18:04:05-05:00');
+  assert.equal(snap.transitDays, 13);
+  delete info.tracking;
+  assert.equal(deliverySnapshot(info, null).delivery.actual, null);
+  assert.equal(deliverySnapshot(info, null, snap).delivery.actual, snap.delivery.actual);
+  assert.equal(deliveryDisplay(deliverySnapshot(info, null), null).estimatedDelivery, null);
+  info.latest_status.status = 'InTransit';
+  assert.equal(
+    deliveryDisplay(deliverySnapshot(info, null), '2026-11-30').estimatedDelivery.from,
+    '2026-12-12',
+  );
+  assert.equal(deliveryDisplay(null, null).estimatedDelivery, null);
+});
+
+test('实际送达地址只取签收节点，可保留部分地区及同次签收缓存', async () => {
+  const { deliveryDisplay, deliverySnapshot } = await import('../src/lib/tracking-delivery.js');
+  const iso = '2026-12-01T11:00:00-05:00';
+  const event = {
+    stage: 'Delivered',
+    time_iso: iso,
+    address: {
+      street: '10 Test Way',
+      city: 'Sample City',
+      state: 'NJ',
+      postal_code: '00123',
+      country: 'US',
+      name: 'private',
+      coordinates: { latitude: 42 },
+    },
+  };
+  const info = {
+    latest_status: { status: 'Delivered' },
+    latest_event: { stage: 'Delivered', time_iso: iso, location: 'NJ' },
+    tracking: { providers: [{ events: [event] }] },
+  };
+  const snap = deliverySnapshot(info, null);
+  assert.equal(
+    deliveryDisplay(snap, null).actualDeliveryAddress,
+    '10 Test Way, Sample City, NJ, 00123, US',
+  );
+  const partial = {
+    latest_status: { status: 'Delivered' },
+    latest_event: {
+      sub_status: 'Delivered_Other',
+      location: 'Sample City, NJ',
+      address: { state: 'NJ', country: 'US' },
+    },
+  };
+  assert.equal(deliverySnapshot(partial, null).delivery.actualAddress, 'Sample City, NJ, US');
+  const missing = {
+    milestone: [{ key_stage: 'Delivered', time_iso: iso }],
+    latest_event: { stage: 'OutForDelivery', location: 'depot' },
+    shipping_info: { recipient_address: { street: 'planned' } },
+  };
+  assert.equal(deliverySnapshot(missing, null).delivery.actualAddress, null);
+  assert.equal(
+    deliverySnapshot(missing, null, snap).delivery.actualAddress,
+    snap.delivery.actualAddress,
+  );
+  missing.milestone[0].time_iso = '2026-12-02T11:00:00-05:00';
+  assert.equal(deliverySnapshot(missing, null, snap).delivery.actualAddress, null);
+  assert.equal(
+    deliveryDisplay({ delivery: { actual: iso, delivered: true } }, null).actualDeliveryAddress,
+    null,
+  );
 });

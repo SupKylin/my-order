@@ -1,3 +1,4 @@
+import { withTrackingReview, applyCustomTrackingFilter } from './order-tracking-filter.js';
 import { EXTERNAL_ROLE, externalEditableKeys, externalOrder } from '../lib/external-purchasing.js';
 import { enrichSellerRefunds } from './seller-refund.js';
 import { enrichChannelChangeTickets } from './channel-change-tickets.js';
@@ -40,7 +41,7 @@ export async function getItem(id, user) {
   if (user?.role === EXTERNAL_ROLE) return externalOrder(serializeItem(item));
   await enrichSellerRefunds([item]);
   await enrichChannelChangeTickets([item]);
-  return serializeItem(item);
+  return (await withTrackingReview([serializeItem(item)]))[0];
 }
 
 /** 人工新增不允许覆盖已有业务键；冲突时整笔事务回滚。 */
@@ -534,7 +535,11 @@ export async function listOrders(query, user) {
     pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
   // 单次查询使用同一时间点，避免跨截止时间时分页与统计条件不同。
   const now = Date.now();
-  const filters = buildFilters(query, now, user);
+  const filters = await applyCustomTrackingFilter(
+    buildFilters(query, now, user),
+    query.needsCustom,
+    now,
+  );
   const result = await OrderItem.findAndCountAll({
     ...filters,
     limit: pageSize,
@@ -563,8 +568,9 @@ export async function listOrders(query, user) {
   return {
     serverNow: new Date().toISOString(),
     purchaseAssignmentSummary: await purchaseAssignmentSummary(user, now),
-    rows: (await enrichChannelChangeTickets(await enrichSellerRefunds(result.rows))).map(
-      serializeItem,
+    rows: await withTrackingReview(
+      (await enrichChannelChangeTickets(await enrichSellerRefunds(result.rows))).map(serializeItem),
+      now,
     ),
     total: result.count,
     page,

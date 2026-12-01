@@ -42,8 +42,10 @@ def main():
     if archive.parent != folder or not archive.is_file():
         raise ValueError('更新包路径无效')
     key_file = folder / '17track.key'
-    key_file.chmod(0o600)
-    key = key_file.read_text().strip()
+    replacement_key = None
+    if key_file.is_file():
+        key_file.chmod(0o600)
+        replacement_key = key_file.read_text().strip()
     protected = {name: inspect_container(name)['Id'] for name in ('my-order', 'my-order-test')}
     captured = {}
     original_validate = release.validate_runtime
@@ -51,7 +53,9 @@ def main():
     def validate(info, project, database):
         if project != PROJECT or database != DATABASE or info.get('Name') != '/' + CONTAINER:
             raise ValueError('仅允许更新指定测试容器')
-        env = updated_environment(original_validate(info, project, database), key)
+        current = original_validate(info, project, database)
+        key = current.get('SEVENTEENTRACK_STAGING_API_KEY') if replacement_key is None else replacement_key
+        env = updated_environment(current, key)
         # 在停止测试站之前验证服务器出口 IP 和密钥权限，不注册运单、不消耗额度。
         request = Request('https://api.17track.net/track/v2.4/getquota', data=b'[]',
                           headers={'17token': key, 'Content-Type': 'application/json'}, method='POST')
