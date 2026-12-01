@@ -9,6 +9,7 @@ const columnKeys = new Set([
   'purchaseConfirmedAt',
   'quantity',
   'purchaseAssignedAt',
+  'logisticsStatus',
   'reviewStatus',
   'supplierAssignmentStatus',
   'storeOwner',
@@ -51,9 +52,14 @@ export function validateOrderTablePreferences(input) {
     ...(input.exportColumns === undefined
       ? {}
       : {
-          exportColumns: validateKeyArray(input.exportColumns, exportColumnKeys, '导出字段至少选择一项且不能重复', {
-            minimum: 1,
-          }),
+          exportColumns: validateKeyArray(
+            input.exportColumns,
+            exportColumnKeys,
+            '导出字段至少选择一项且不能重复',
+            {
+              minimum: 1,
+            },
+          ),
         }),
   };
 }
