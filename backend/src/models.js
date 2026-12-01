@@ -118,8 +118,14 @@ export const TrackingCarrier = db.define(
   {
     trackingNumber: { type: DataTypes.STRING(50), primaryKey: true },
     registeredCode: DataTypes.INTEGER.UNSIGNED,
+    pairedCode: DataTypes.INTEGER.UNSIGNED,
+    scan: DataTypes.JSON,
+    autoRegistration: DataTypes.JSON,
     estimated: DataTypes.BOOLEAN,
     providers: DataTypes.JSON,
+    delivery: DataTypes.JSON,
+    deliveryCarrier: DataTypes.INTEGER.UNSIGNED,
+    transitDays: DataTypes.INTEGER.UNSIGNED,
   },
   { tableName: 'tracking_carriers' },
 );
@@ -130,6 +136,7 @@ export const Purchase = db.define(
     id: id(),
     itemId: { type: DataTypes.INTEGER.UNSIGNED, unique: true, allowNull: false },
     ...attrs('purchase'),
+    trackingNumberEnteredAt: DataTypes.DATE,
     commissionRate: { type: DataTypes.DECIMAL(5, 2), allowNull: true },
     assignedTo: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
     assignedAt: { type: DataTypes.DATE, allowNull: true },
@@ -138,7 +145,20 @@ export const Purchase = db.define(
     reviewStatus: { type: DataTypes.STRING(32), allowNull: true },
     supplierAssignmentStatus: { type: DataTypes.STRING(32), allowNull: true },
   },
-  { tableName: 'purchases' },
+  {
+    tableName: 'purchases',
+    hooks: {
+      beforeSave(purchase, options) {
+        if (!purchase.changed('trackingNumber') || !options.fields.includes('trackingNumber'))
+          return;
+        const number = String(purchase.trackingNumber ?? '').trim();
+        if (number === String(purchase.previous('trackingNumber') ?? '').trim()) return;
+        purchase.trackingNumberEnteredAt = number ? new Date() : null;
+        if (!options.fields.includes('trackingNumberEnteredAt'))
+          options.fields.push('trackingNumberEnteredAt');
+      },
+    },
+  },
 );
 export const ImportTemplate = db.define(
   'ImportTemplate',

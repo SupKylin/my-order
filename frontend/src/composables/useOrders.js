@@ -73,6 +73,7 @@ export function useOrders() {
     channelChanged: '',
     isManuallyClosed: '',
     isLoss: '',
+    needsCustom: '',
     settlement: '',
     startDate: '',
     endDate: '',
@@ -183,6 +184,7 @@ export function useOrders() {
       channelChanged: '',
       isManuallyClosed: '',
       isLoss: '',
+      needsCustom: '',
       settlement: '',
       startDate: '',
       endDate: '',
@@ -226,7 +228,9 @@ export function useOrders() {
     // 单行分配独立于表格勾选，避免取消分配弹框后批量删除使用了错误的选择。
     assignmentItems.value = row ? [row] : [...selected.value];
     if (assignmentItems.value.some((item) => !canEditOrder(item)))
-      return ElMessage.warning(`${orderReadOnlyMessage(assignmentItems.value.find((item) => !canEditOrder(item)))}，请重新选择`);
+      return ElMessage.warning(
+        `${orderReadOnlyMessage(assignmentItems.value.find((item) => !canEditOrder(item)))}，请重新选择`,
+      );
     if (!assignmentItems.value.length) return ElMessage.warning('请先勾选商品明细');
     if (assignmentItems.value.some((item) => item.allocatable !== '是'))
       return ElMessage.warning('所选订单包含未审核或不可分配项，请先将是否可分配设置为“是”');

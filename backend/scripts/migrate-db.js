@@ -1,4 +1,6 @@
-import { db, TrackingCarrier } from '../src/models.js';
+import { migrateTrackingRegistration } from '../src/migrations/tracking-registration.js';
+import { migrateTrackingDelivery } from '../src/migrations/tracking-delivery.js';
+import { db } from '../src/models.js';
 import { migrateProcurementConversations } from '../src/migrations/procurement-conversations.js';
 import { migratePurchaseStatistics } from '../src/services/purchase-statistics/model.js';
 import { migratePurchaseAfterSales } from '../src/migrations/purchase-after-sales.js';
@@ -16,9 +18,10 @@ try {
   await migrateDictionaries();
   await migrateStores();
   await migrateOrderFields();
-  await TrackingCarrier.sync();
+  await migrateTrackingDelivery();
   await migrateWalmart();
   await migratePermissionsAudit();
+  await migrateTrackingRegistration();
   await migrateHome();
   await migratePurchaseAfterSales();
   await migrateProcurementConversations();

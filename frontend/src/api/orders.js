@@ -22,7 +22,13 @@ const queryFilters = (filters) => {
   };
 };
 
+let carrierDirectory;
 export const orderApi = {
+  trackingCarriers: () =>
+    (carrierDirectory ??= api.get('/orders/tracking-carriers').catch((error) => {
+      carrierDirectory = undefined;
+      throw error;
+    })),
   list: (filters) => {
     const query = queryFilters(filters);
     return api.get('/orders', {

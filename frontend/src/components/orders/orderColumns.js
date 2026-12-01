@@ -2,6 +2,7 @@
 const orderKeys = [
   'shopName',
   'orderNumber',
+  'logisticsStatus',
   'quantity',
   'orderDate',
   'platformShipDate',
@@ -65,6 +66,12 @@ const widths = {
 export function orderColumns(fields) {
   fields = fields.filter((field) => !field.retired);
   const byKey = new Map(fields.map((field) => [field.key, field]));
+  byKey.set('logisticsStatus', {
+    key: 'logisticsStatus',
+    label: '物流状态',
+    group: 'order',
+    type: 'text',
+  });
   byKey.set('returnStatuses', {
     key: 'returnStatuses',
     label: '退货退款状态',

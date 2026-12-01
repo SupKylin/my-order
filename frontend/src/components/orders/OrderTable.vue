@@ -30,16 +30,25 @@ const compactOperations = ref(false);
 const operationWidth = computed(() =>
   (props.canAssign || props.canClose) && !compactOperations.value ? 250 : 144,
 );
+const pinOperations = ref(true);
+let tableObserver;
 let compactMedia;
 const updateCompactOperations = () => {
   compactOperations.value = compactMedia.matches;
 };
 onMounted(() => {
+  tableObserver = new ResizeObserver(([entry]) => {
+    pinOperations.value = entry.contentRect.width > 680;
+  });
+  tableObserver.observe(table.value.$el);
   compactMedia = window.matchMedia('(max-width: 1280px)');
   updateCompactOperations();
   compactMedia.addEventListener('change', updateCompactOperations);
 });
-onBeforeUnmount(() => compactMedia?.removeEventListener('change', updateCompactOperations));
+onBeforeUnmount(() => {
+  tableObserver?.disconnect();
+  compactMedia?.removeEventListener('change', updateCompactOperations);
+});
 const warnings = computed(() =>
   Object.fromEntries(
     props.rows.map((row) => [row.id, orderShippingWarning(row, props.warningNow)]),
@@ -57,12 +66,12 @@ const canSelectRow = (row) =>
   canEditOrder(row) ||
   Boolean(
     props.canClose &&
-      row?.isManuallyClosed &&
-      !['WFS', 'WFSFULFILLED'].includes(
-        String(row?.fulfillmentParty ?? '')
-          .trim()
-          .toUpperCase(),
-      ),
+    row?.isManuallyClosed &&
+    !['WFS', 'WFSFULFILLED'].includes(
+      String(row?.fulfillmentParty ?? '')
+        .trim()
+        .toUpperCase(),
+    ),
   );
 defineExpose({
   clearSelection: () => table.value?.clearSelection(),
@@ -121,14 +130,14 @@ defineExpose({
           @tracking="emit('tracking', $event)"
       /></template>
     </el-table-column>
-    <el-table-column v-if="showOperations" label="操作" fixed="right" :width="operationWidth"
+    <el-table-column
+      v-if="showOperations"
+      label="操作"
+      :fixed="pinOperations ? 'right' : false"
+      :width="operationWidth"
       ><template #default="{ row }">
         <div v-if="row.isManuallyClosed" class="order-row-actions">
-          <el-button
-            v-if="canClose"
-            link
-            type="primary"
-            @click="emit('closure', row, false)"
+          <el-button v-if="canClose" link type="primary" @click="emit('closure', row, false)"
             >重新打开</el-button
           >
           <el-tag v-else type="danger" effect="dark" size="small">已关闭</el-tag>

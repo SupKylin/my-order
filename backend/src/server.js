@@ -1,3 +1,4 @@
+import { startTrackingScanner, startTrackingRegistration } from './services/seventeen-track.js';
 import { config } from './config.js';
 import { db, Session } from './models.js';
 import { Op } from 'sequelize';
@@ -30,6 +31,8 @@ try {
   const startExternalTask = (start) => (config.environment.staging ? async () => {} : start());
   const stopWalmart = startExternalTask(startWalmartScheduler);
   const stopThumbnails = startExternalTask(startThumbnailWarmer);
+  const stopTracking = startTrackingScanner();
+  const stopRegistration = startTrackingRegistration();
   const stopAudit = startAuditCleanup();
   const stopHome = startExternalTask(startHomeScheduler);
   const stopNotifications = startExternalTask(startAfterSaleNotifications);
@@ -37,6 +40,7 @@ try {
   const stop = () =>
     server.close(async () => {
       clearInterval(cleanup);
+      await Promise.all([stopTracking(), stopRegistration()]);
       await stopNotifications();
       await stopWalmart();
       await stopThumbnails();

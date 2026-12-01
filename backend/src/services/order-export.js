@@ -5,6 +5,7 @@ import { fields } from '../fields.js';
 import { orderExportColumns, selectOrderExportColumns } from '../lib/order-export-columns.js';
 import { OrderItem, ChannelChangeTicket, serializeItem } from '../models.js';
 import { assert } from '../errors.js';
+import { applyCustomTrackingFilter } from './order-tracking-filter.js';
 import { buildFilters } from './orders.js';
 import { getFieldDefinitions } from './dictionaries.js';
 import { createProductThumbnails } from '../lib/excel/product-thumbnails.js';
@@ -107,7 +108,12 @@ export async function exportOrders(
   { progress = () => {}, cache, user, itemIds } = {},
 ) {
   // 两类导出均复用列表筛选条件；勾选状态、分页参数不能缩小或绕过筛选范围。
-  const filters = buildFilters(input.filters || {}, Date.now(), user);
+  const now = Date.now();
+  const filters = await applyCustomTrackingFilter(
+    buildFilters(input.filters || {}, now, user),
+    input.filters?.needsCustom,
+    now,
+  );
   if (itemIds) filters.where = { [Op.and]: [filters.where, { id: { [Op.in]: itemIds } }] };
   const selectedColumns = purchaseTemplate
     ? purchaseTemplateColumns

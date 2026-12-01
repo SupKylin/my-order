@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
 import { once } from 'node:events';
 import { config } from '../src/config.js';
-import { db, Order, OrderItem, Purchase, Store, User } from '../src/models.js';
+import { db, Order, OrderItem, Purchase, Store, TrackingCarrier, User } from '../src/models.js';
 import { hashPassword } from '../src/auth.js';
 import { createApp } from '../src/app.js';
 
@@ -278,4 +278,311 @@ test('承运商随内部单号保存，区分注册推测、多承运商和更�
   await Purchase.update({ trackingNumber: 'REPLACED-TEST' }, { where: { itemId: item.id } });
   assert.equal((await list('REPLACED-TEST')).data.rows[0].carrierName, null);
   assert.equal(count, 3);
+});
+
+test('预计与签收时间贯通详情和列表，历史区间仅使用同一承运商已签收样本', async () => {
+  const { migrateTrackingDelivery } = await import('../src/migrations/tracking-delivery.js');
+  // 模拟已经部署旧版承运商表的数据库，然后连续两次升级。
+  for (const field of ['scan', 'pairedCode', 'delivery', 'deliveryCarrier', 'transitDays']) {
+    await db.getQueryInterface().removeColumn('tracking_carriers', field);
+  }
+  await migrateTrackingDelivery();
+  await migrateTrackingDelivery();
+  const admin = await login('admin');
+  const path = `/api/orders/${item.id}/tracking`;
+  const ship = new Date('2026-12-01T04:00:00Z');
+  let accepted;
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).startsWith('https://api.17track.net/')) return originalFetch(url, options);
+    return new Response(JSON.stringify({ code: 0, data: { accepted: [accepted], rejected: [] } }));
+  };
+  for (const [number, carrier, days] of [
+    ['TEST-HIST1', 3011, 8],
+    ['TEST-HIST2', 3011, 12],
+    ['TEST-OTHER', 100003, 40],
+  ]) {
+    await Purchase.update(
+      { trackingNumber: number, purchaseShipDate: ship },
+      { where: { itemId: item.id } },
+    );
+    accepted = {
+      number,
+      carrier,
+      track_info: {
+        latest_status: { status: 'Delivered' },
+        latest_event: { stage: 'Delivered', location: 'Test City' },
+        time_metrics: { days_of_transit_done: days },
+        milestone: [{ key_stage: 'Delivered', time_iso: '2026-12-16T13:15:01-05:00' }],
+      },
+    };
+    const result = (await request(path, 'GET', null, admin)).data;
+    assert.equal(result.actualDelivery, '2026-12-16T13:15:01-05:00');
+    assert.equal(result.actualDeliveryAddress, 'Test City');
+    const listed = await request('/api/orders/tracking-items?q=' + number, 'GET', null, admin);
+    assert.equal(listed.data.rows[0].actualDeliveryAddress, 'Test City');
+    assert.equal(result.estimatedDelivery, null);
+  }
+  const number = 'TEST-DATES';
+  const row = async () =>
+    (await request('/api/orders/tracking-items?q=' + number, 'GET', null, admin)).data.rows[0];
+  await Purchase.update({ trackingNumber: number }, { where: { itemId: item.id } });
+  assert.deepEqual((await row()).estimatedDelivery, {
+    source: 'default',
+    samples: 0,
+    from: '2026-12-11',
+    to: '2026-12-16',
+  });
+  accepted = { number, carrier: 3011, track_info: { latest_status: { status: 'InTransit' } } };
+  const estimate = (await request(path, 'GET', null, admin)).data.estimatedDelivery;
+  assert.deepEqual(estimate, {
+    source: 'history',
+    samples: 2,
+    from: '2026-12-09',
+    to: '2026-12-13',
+  });
+  assert.deepEqual((await row()).estimatedDelivery, estimate);
+  for (const [source, expected] of [
+    ['Official', 'carrier'],
+    ['17TRACK', '17track'],
+  ]) {
+    accepted.track_info.time_metrics = {
+      estimated_delivery_date: { source, from: null, to: '2026-12-14T15:00:00+02:00' },
+    };
+    const result = (await request(path, 'GET', null, admin)).data;
+    assert.deepEqual(result.estimatedDelivery, {
+      from: null,
+      to: '2026-12-14T15:00:00+02:00',
+      source: expected,
+    });
+    assert.equal(result.actualDelivery, null);
+    assert.deepEqual((await row()).estimatedDelivery, result.estimatedDelivery);
+  }
+});
+
+test('12 位单号保留前导零并默认 FedEx，手动配对后的查询和列表沿用所选承运商', async () => {
+  const admin = await login('admin');
+  const directory = '/api/orders/tracking-carriers';
+  assert.equal((await request(directory)).status, 401);
+  const options = (await request(directory, 'GET', null, admin)).data;
+  assert.ok(options.length > 3000);
+  assert.match(options.find((o) => o.value === 100003).label, /联邦.*FedEx/i);
+  const path = `/api/orders/${item.id}/tracking`;
+  const calls = [];
+  let errorCode = -18019902;
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).startsWith('https://api.17track.net/')) return originalFetch(url, options);
+    const [payload] = JSON.parse(options.body);
+    calls.push(payload);
+    const data = errorCode
+      ? { accepted: [], rejected: [{ number: payload.number, error: { code: errorCode } }] }
+      : {
+          accepted: [{ ...payload, track_info: { latest_status: { status: 'InTransit' } } }],
+          rejected: [],
+        };
+    return new Response(JSON.stringify({ code: 0, data }));
+  };
+  const number = '001234567890';
+  for (const other of ['00123456789', '0012345678901', 'A01234567890', '0-1234567890']) {
+    await Purchase.update({ trackingNumber: other }, { where: { itemId: item.id } });
+    const result = (await request(path, 'GET', null, admin)).data;
+    assert.equal(result.suggestedCarrier, null);
+    assert.deepEqual(calls.at(-1), { number: other });
+  }
+  await Purchase.update({ trackingNumber: number }, { where: { itemId: item.id } });
+  const list = async () =>
+    (await request('/api/orders/tracking-items?q=' + number, 'GET', null, admin)).data.rows[0];
+  await TrackingCarrier.create({
+    trackingNumber: 'FEDEX-HISTORY-FIXTURE',
+    deliveryCarrier: 100003,
+    transitDays: 8,
+  });
+  await Purchase.update({ purchaseShipDate: '2026-12-01' }, { where: { itemId: item.id } });
+  const initial = await list();
+  assert.match(initial.carrierName, /联邦.*默认/);
+  assert.equal(initial.estimatedDelivery.source, 'history');
+  assert.equal(calls.length, 4);
+  assert.equal((await request(path, 'GET', null, admin)).data.suggestedCarrier, 100003);
+  assert.deepEqual(calls.at(-1), { number, carrier: 100003 });
+  errorCode = -18019903;
+  assert.equal((await request(path + '/register', 'POST', {}, admin)).data.needsCarrier, true);
+  assert.deepEqual(calls.at(-1), { number, carrier: 100003 });
+  const failed = (await request(path, 'GET', null, admin)).data;
+  assert.ok(failed.needsCarrier && failed.canRegister);
+  errorCode = -18019901;
+  const paired = (await request(path + '/register', 'POST', { carrier: 100002 }, admin)).data;
+  assert.ok(paired.accepted && paired.alreadyRegistered);
+  assert.deepEqual(calls.at(-1), { number, carrier: 100002 });
+  errorCode = null;
+  assert.equal((await request(path, 'GET', null, admin)).data.carrierName, 'UPS');
+  assert.deepEqual(calls.at(-1), { number, carrier: 100002 });
+  assert.equal((await list()).carrierName, 'UPS');
+});
+
+test('后台扫描只查询，订单列表区分待注册、零轨迹与服务错误，换号后重新判断', async () => {
+  const { scanTrackingPage } = await import('../src/services/seventeen-track.js');
+  const admin = await login('admin'),
+    number = 'SCAN-0123';
+  await Purchase.update({ trackingNumber: number }, { where: { itemId: item.id } });
+  await item.update({ platformShipDate: '2020-01-01' });
+  const read = async () => {
+    const r = await request('/api/orders', 'GET', null, admin);
+    assert.equal(r.status, 200);
+    return r.data.rows.find((row) => row.id === item.id).customTracking;
+  };
+  let code = -18019902;
+  const options = {
+    secret: 'test',
+    transport: async (url, options) => {
+      assert.ok(url.endsWith('/gettrackinfo'));
+      const payload = JSON.parse(options.body);
+      assert.ok(payload.length <= 40);
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            accepted: [],
+            rejected: payload.map(({ number }) => ({ number, error: { code } })),
+          },
+        }),
+      );
+    },
+  };
+  await scanTrackingPage('', options);
+  assert.deepEqual((await read()).reasons, []);
+  assert.ok((await read()).pendingRegistration);
+  code = -18019909;
+  await scanTrackingPage('', options);
+  assert.deepEqual((await read()).reasons, ['查不到物流轨迹']);
+  code = -18019908;
+  await scanTrackingPage('', options);
+  assert.deepEqual((await read()).reasons, ['查不到物流轨迹']);
+  await Purchase.update({ trackingNumber: 'TBA000123' }, { where: { itemId: item.id } });
+  assert.deepEqual((await read()).reasons, ['TBA 单号']);
+});
+
+test('需要定制在服务端筛选，列表计数、物流页、日期变更及店铺权限一致', async () => {
+  const admin = await login('admin'),
+    ops = await login('operations');
+  const number = 'FILTER-DATE-123';
+  await item.update({ orderDate: '2026-12-01', platformShipDate: null });
+  await Purchase.update({ trackingNumber: number }, { where: { itemId: item.id } });
+  await TrackingCarrier.create({
+    trackingNumber: number,
+    scan: { state: 'checked', count: 2, providerStatus: 'InTransit', shipDay: '2026-12-01' },
+  });
+  for (const path of ['/api/orders', '/api/orders/tracking-items']) {
+    const search = async (flag, session = admin) =>
+      request(path + '?q=' + number + '&needsCustom=' + flag + '&pageSize=1', 'GET', null, session);
+    const yes = await search('true');
+    assert.equal(yes.status, 200);
+    assert.equal(yes.data.total, 1);
+    assert.equal(yes.data.rows[0].logisticsStatus, '在途中');
+    assert.equal((await search('false')).data.total, 0);
+    assert.equal((await search('true', ops)).data.total, 0);
+    assert.equal((await search('invalid')).status, 400);
+  }
+  await item.update({ orderDate: '2026-11-30' });
+  assert.equal(
+    (await request('/api/orders?q=' + number + '&needsCustom=false', 'GET', null, admin)).data
+      .total,
+    1,
+  );
+});
+
+test('正式自动注册按当前内部单号录入时间补录、并发去重，换号重扫，测试站只读', async () => {
+  const { processTrackingRegistrations } = await import('../src/services/seventeen-track.js');
+  const { migrateTrackingRegistration } =
+    await import('../src/migrations/tracking-registration.js');
+  const { AuditLog } = await import('../src/models.js');
+  const prevMode = process.env.NODE_ENV,
+    prevEnvironment = config.environment.name;
+  const old = '2026-11-29 23:59:59',
+    monday = '2026-11-30 00:00:00';
+  const seen = [],
+    registered = [];
+  const options = {
+    transport: async (url, { body }) => {
+      const [{ number, carrier }] = JSON.parse(body);
+      const register = url.endsWith('/register');
+      if (register) registered.push(number);
+      else seen.push(number);
+      if (number === '009987654321') assert.equal(carrier, 100003);
+      const exists = number === 'EXISTS-01';
+      const code = register ? (number === 'NEEDS-CARRIER' ? -18019903 : 0) : exists ? 0 : -18019902;
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            accepted: code ? [] : [{ number, carrier: 100003 }],
+            rejected: code ? [{ number, error: { code } }] : [],
+          },
+        }),
+      );
+    },
+  };
+  try {
+    process.env.NODE_ENV = 'production';
+    globalThis.fetch = options.transport;
+    // 此前测试用的采购单不属于本批。
+    await db.query('UPDATE purchases SET trackingNumberEnteredAt=NULL, createdAt=?', {
+      replacements: [old],
+    });
+    const order = await Order.create({ orderNumber: 'AUTO-REGRESSION' });
+    async function purchase(number, created, auditAfter) {
+      const row = await OrderItem.create({
+        orderId: order.id,
+        purchaseChannelKey: '',
+        orderDate: '2026-11-01',
+      });
+      const p = await Purchase.create({ itemId: row.id, trackingNumber: number });
+      await db.query('UPDATE purchases SET trackingNumberEnteredAt=NULL, createdAt=? WHERE id=?', {
+        replacements: [created, p.id],
+      });
+      if (auditAfter)
+        await AuditLog.create({
+          action: 'update_record',
+          entityId: String(p.id),
+          createdAt: new Date('2026-11-30T00:00:00+08:00'),
+          details: {
+            resource: 'purchases',
+            changes: { trackingNumber: { before: null, after: auditAfter } },
+          },
+        });
+      return p;
+    }
+    const historic = await purchase('HISTORIC', old);
+    const audited = await purchase('009987654321', old, '009987654321');
+    await purchase('009987654321', monday);
+    await purchase('EXISTS-01', monday);
+    await purchase('NEEDS-CARRIER', monday);
+    await purchase('STALE-01', old, 'REPLACED-NO');
+    await migrateTrackingRegistration();
+    await migrateTrackingRegistration();
+    await audited.reload();
+    assert.equal(audited.trackingNumberEnteredAt?.toISOString(), '2026-11-29T16:00:00.000Z');
+    config.environment.name = 'staging';
+    await processTrackingRegistrations();
+    assert.deepEqual(seen, []);
+    config.environment.name = 'production';
+    await Promise.all([
+      processTrackingRegistrations(),
+      processTrackingRegistrations(),
+    ]);
+    assert.deepEqual([...registered].sort(), ['009987654321', 'NEEDS-CARRIER']);
+    assert.ok(seen.includes('EXISTS-01'));
+    assert.ok(!seen.includes('STALE-01') && !seen.includes('HISTORIC'));
+    await historic.reload();
+    await historic.update({ trackingNumber: 'FUTURE-01' });
+    assert.ok(historic.trackingNumberEnteredAt);
+    const entered = historic.trackingNumberEnteredAt.getTime();
+    await historic.update({ followupNote: 'test' });
+    assert.equal(historic.trackingNumberEnteredAt.getTime(), entered);
+    await processTrackingRegistrations();
+    assert.deepEqual(registered.sort(), ['009987654321', 'FUTURE-01', 'NEEDS-CARRIER']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    config.environment.name = prevEnvironment;
+    if (prevMode === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevMode;
+  }
 });
