@@ -1,3 +1,4 @@
+import { setTimeout as wait } from 'node:timers/promises';
 import { applyCustomTrackingFilter } from './order-tracking-filter.js';
 import { scanEvidence, trackingStatus } from '../lib/custom-tracking.js';
 import { config } from '../config.js';
@@ -575,9 +576,18 @@ export async function processTrackingRegistrations(options, stopping = () => fal
       type: QueryTypes.SELECT,
     },
   );
+  // 供应商限流 3 请求/秒。后台查询与注册合计至多 1 请求/秒，给扫描和人工操作留出余量。
+  const transport = options?.transport || fetch;
+  const pacedOptions = {
+    ...options,
+    transport: async (...args) => {
+      await wait(1000);
+      return transport(...args);
+    },
+  };
   for (const { number } of rows) {
     if (stopping()) break;
-    const pause = await autoRegisterNumber(number, options);
+    const pause = await autoRegisterNumber(number, pacedOptions);
     if (pause) return pause;
   }
   return rows.length === batchSize ? 5000 : minute;

@@ -498,14 +498,20 @@ test('正式自动注册按当前内部单号录入时间补录、并发去重�
     prevEnvironment = config.environment.name;
   const old = '2026-11-29 23:59:59',
     monday = '2026-11-30 00:00:00';
+  const queriedAt = new Map();
   const seen = [],
     registered = [];
   const options = {
     transport: async (url, { body }) => {
       const [{ number, carrier }] = JSON.parse(body);
       const register = url.endsWith('/register');
-      if (register) registered.push(number);
-      else seen.push(number);
+      if (register) {
+        assert.ok(Date.now() - queriedAt.get(number) >= 950, '自动查询与注册应分秒发送');
+        registered.push(number);
+      } else {
+        queriedAt.set(number, Date.now());
+        seen.push(number);
+      }
       if (number === '009987654321') assert.equal(carrier, 100003);
       const exists = number === 'EXISTS-01';
       const code = register ? (number === 'NEEDS-CARRIER' ? -18019903 : 0) : exists ? 0 : -18019902;
