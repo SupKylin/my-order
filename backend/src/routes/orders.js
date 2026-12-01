@@ -16,10 +16,12 @@ import { deleteItems } from '../services/order-deletion.js';
 import { exportOrders } from '../services/order-export.js';
 import { beginExport, exportProgress } from '../services/export-progress.js';
 import { getTracking, listTrackingItems, registerTracking } from '../services/seventeen-track.js';
+import { orderExportColumns } from '../lib/order-export-columns.js';
 
 export function createOrdersRouter() {
   const router = Router();
   router.get('/orders', async (req, res) => res.json(await listOrders(req.query, req.user)));
+  router.get('/orders/export-fields', (_req, res) => res.json(orderExportColumns));
   router.get('/orders/export-progress/:id', (req, res) =>
     res.json(exportProgress(req.params.id, req.user.id)),
   );

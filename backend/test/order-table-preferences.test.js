@@ -34,6 +34,29 @@ test('偏好只接受主表已知列，拒绝重复、非法结构和超长输�
   );
 });
 
+test('订单导出偏好支持保存顺序和字段选择，并拒绝空选、重复或未知字段', async () => {
+  const { orderExportColumns } = await import('../src/lib/order-export-columns.js');
+  const allowed = orderExportColumns.map(({ key }) => key);
+  assert.deepEqual(
+    validateOrderTablePreferences({
+      order: [],
+      hidden: [],
+      exportOrder: ['walmartSku', 'orderNumber'],
+      exportColumns: ['walmartSku'],
+    }).exportOrder,
+    ['walmartSku', 'orderNumber'],
+  );
+  for (const exportColumns of [[], ['invalidColumn'], ['orderNumber', 'orderNumber']])
+    assert.throws(() =>
+      validateOrderTablePreferences({
+        order: [],
+        hidden: [],
+        exportColumns,
+      }),
+    );
+  assert.ok(allowed.includes('orderNumber'));
+});
+
 test('停用售后列从可选列移除，是否采购售后只读且保留旧列数据定义', async () => {
   const { fields } = await import('../src/fields.js');
   const { orderColumns } = await import('../../frontend/src/components/orders/orderColumns.js');

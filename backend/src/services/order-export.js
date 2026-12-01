@@ -2,6 +2,7 @@ import { enrichSellerRefunds } from './seller-refund.js';
 import ExcelJS from 'exceljs';
 import { Op } from 'sequelize';
 import { fields } from '../fields.js';
+import { orderExportColumns, selectOrderExportColumns } from '../lib/order-export-columns.js';
 import { OrderItem, ChannelChangeTicket, serializeItem } from '../models.js';
 import { assert } from '../errors.js';
 import { buildFilters } from './orders.js';
@@ -10,23 +11,7 @@ import { createProductThumbnails } from '../lib/excel/product-thumbnails.js';
 
 const batchSize = 500;
 const maxRows = 1_048_575;
-const columns = [
-  ...fields.flatMap(({ key, label }) => [
-    { key, header: label },
-    ...(key === 'platformOrderStatus' ? [{ key: 'returnStatuses', header: '退货退款状态' }] : []),
-    ...(key === 'purchaseStatus' ? [{ key: 'purchaseConfirmedAt', header: '采购成功时间' }] : []),
-    ...(key === 'allocatable' ? [{ key: 'reviewStatus', header: '审核状态' }] : []),
-    ...(key === 'purchaseChannel'
-      ? [
-          { key: 'purchaseAssignedAt', header: '采购分配时间' },
-          { key: 'supplierAssignmentStatus', header: '分配供应商状态' },
-        ]
-      : []),
-  ]),
-  { key: 'assigneeName', header: '采购人员' },
-  { key: 'addressRisk', header: '风险地址标记' },
-  { key: 'addressRiskNote', header: '风险地址备注' },
-];
+const columns = orderExportColumns;
 export const purchaseTemplateColumns = [
   ['shopName', '店铺名'],
   ['orderNumber', '订单号'],
@@ -124,7 +109,9 @@ export async function exportOrders(
   // 两类导出均复用列表筛选条件；勾选状态、分页参数不能缩小或绕过筛选范围。
   const filters = buildFilters(input.filters || {}, Date.now(), user);
   if (itemIds) filters.where = { [Op.and]: [filters.where, { id: { [Op.in]: itemIds } }] };
-  const selectedColumns = purchaseTemplate ? purchaseTemplateColumns : columns;
+  const selectedColumns = purchaseTemplate
+    ? purchaseTemplateColumns
+    : selectOrderExportColumns(input.exportFields);
   let lastId = null;
   const fetchBatch = () =>
     OrderItem.findAll({
@@ -157,7 +144,9 @@ export async function exportOrders(
   const workbook = purchaseTemplate
     ? new ExcelJS.stream.xlsx.WorkbookWriter({ stream: res, useStyles: true })
     : new ExcelJS.Workbook();
-  const thumbnails = purchaseTemplate ? null : createProductThumbnails(workbook, cache);
+  const imageColumn = selectedColumns.findIndex(({ key }) => key === 'productImage') + 1;
+  const thumbnails =
+    !purchaseTemplate && imageColumn > 0 ? createProductThumbnails(workbook, cache) : null;
   const sheet = workbook.addWorksheet(purchaseTemplate ? '采购信息' : '订单明细', {
     views: [{ state: 'frozen', ySplit: 1 }],
   });
@@ -183,7 +172,6 @@ export async function exportOrders(
   }
   let historyCount = 0;
   let completedRows = 0;
-  const imageColumn = selectedColumns.findIndex(({ key }) => key === 'productImage') + 1;
   sheet.columns = selectedColumns.map(({ key, header }) => ({
     header,
     width: key === 'purchaseUrl' ? 40 : 22,

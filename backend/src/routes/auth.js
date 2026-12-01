@@ -82,7 +82,10 @@ export function createAuthRouter() {
     res.json({ preferences: req.user.orderTablePreferences ?? null }),
   );
   router.put('/order-table-preferences', async (req, res) => {
-    const preferences = validateOrderTablePreferences(req.body);
+    const preferences = validateOrderTablePreferences({
+      ...(req.user.orderTablePreferences || {}),
+      ...req.body,
+    });
     await db.transaction(async (transaction) => {
       await req.user.update({ orderTablePreferences: preferences }, { transaction });
     });

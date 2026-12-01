@@ -168,6 +168,117 @@ test('导出工作簿包含完整字段且按筛选导出，勾选 ID 不覆盖�
   }
 });
 
+test('订单导出按所选字段及拖动后的顺序生成，同时保留渠道变更历史工作表', async () => {
+  const originals = { count: OrderItem.count, findAll: OrderItem.findAll };
+  try {
+    OrderItem.count = async () => 1;
+    OrderItem.findAll = async () => [
+      {
+        id: 1,
+        order: { orderNumber: 'SELECTED-EXPORT' },
+        walmartSku: 'SKU-1',
+        quantity: 2,
+        purchase: {},
+      },
+    ];
+    const response = new PassThrough();
+    response.setHeader = () => {};
+    const chunks = [];
+    response.on('data', (chunk) => chunks.push(chunk));
+    const complete = finished(response);
+    await exportOrders(
+      {
+        filters: {},
+        exportFields: ['walmartSku', 'orderNumber'],
+      },
+      response,
+    );
+    await complete;
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.concat(chunks));
+    const sheet = workbook.getWorksheet('订单明细');
+    assert.deepEqual(sheet.getRow(1).values.slice(1), ['WalmartSku', '订单号']);
+    assert.deepEqual(sheet.getRow(2).values.slice(1), ['SKU-1', 'SELECTED-EXPORT']);
+    assert.ok(workbook.getWorksheet('渠道变更历史'));
+  } finally {
+    OrderItem.count = originals.count;
+    OrderItem.findAll = originals.findAll;
+  }
+});
+
+test('有商品图片但未选择图片字段时，仅导出选中列且不读取图片', async (t) => {
+  t.mock.method(OrderItem, 'count', async () => 1);
+  t.mock.method(OrderItem, 'findAll', async () => [
+    {
+      id: 1,
+      productImage: 'https://i5.walmartimages.com/product.png',
+      order: { orderNumber: 'NO-IMAGE-COLUMN' },
+      purchase: {},
+    },
+  ]);
+  const response = new PassThrough();
+  response.setHeader = () => {};
+  const chunks = [];
+  response.on('data', (chunk) => chunks.push(chunk));
+  const complete = finished(response);
+  const get = t.mock.fn(async () => null);
+  await exportOrders({ filters: {}, exportFields: ['orderNumber'] }, response, false, {
+    cache: { get },
+  });
+  await complete;
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(Buffer.concat(chunks));
+  const sheet = workbook.getWorksheet('订单明细');
+  assert.deepEqual(sheet.getRow(1).values.slice(1), ['订单号']);
+  assert.deepEqual(sheet.getRow(2).values.slice(1), ['NO-IMAGE-COLUMN']);
+  assert.equal(sheet.getImages().length, 0);
+  assert.equal(get.mock.callCount(), 0);
+});
+
+test('图片字段排序到首列或末列时，图片嵌入选中的实际列', async (t) => {
+  const url = 'https://i5.walmartimages.com/product.png';
+  t.mock.method(OrderItem, 'count', async () => 1);
+  t.mock.method(OrderItem, 'findAll', async () => [
+    {
+      id: 1,
+      productImage: url,
+      order: { orderNumber: 'SORTED-IMAGE' },
+      purchase: {},
+    },
+  ]);
+  const buffer = await sharp({
+    create: { width: 96, height: 96, channels: 3, background: '#00aa88' },
+  })
+    .png()
+    .toBuffer();
+  for (const exportFields of [
+    ['productImage', 'orderNumber'],
+    ['orderNumber', 'productImage'],
+  ]) {
+    const response = new PassThrough();
+    response.setHeader = () => {};
+    const chunks = [];
+    response.on('data', (chunk) => chunks.push(chunk));
+    const complete = finished(response);
+    await exportOrders({ filters: {}, exportFields }, response, false, {
+      cache: { get: async () => buffer },
+    });
+    await complete;
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.concat(chunks));
+    const sheet = workbook.getWorksheet('订单明细');
+    const column = exportFields.indexOf('productImage') + 1;
+    assert.deepEqual(
+      sheet.getRow(1).values.slice(1),
+      exportFields.map((key) => (key === 'productImage' ? '商品图片' : '订单号')),
+    );
+    assert.equal(sheet.getImages().length, 1);
+    assert.equal(sheet.getImages()[0].range.tl.nativeCol, column - 1);
+    assert.equal(sheet.getCell(2, column).note, url);
+    assert.equal(sheet.getCell(2, exportFields.indexOf('orderNumber') + 1).value, 'SORTED-IMAGE');
+  }
+});
+
 test('未勾选时导出全部匹配行，忽略页面分页并连续读取下一批', async () => {
   const originals = { count: OrderItem.count, findAll: OrderItem.findAll };
   const items = Array.from({ length: 501 }, (_, index) => ({

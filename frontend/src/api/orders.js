@@ -47,10 +47,11 @@ export const orderApi = {
     });
   },
   exportProgress: (id) => api.get(`/orders/export-progress/${id}`, { silent: true, timeout: 5000 }),
-  export: (filters, purchaseTemplate = false, exportId) =>
+  exportFields: () => api.get('/orders/export-fields'),
+  export: (filters, purchaseTemplate = false, exportId, exportFields) =>
     api.post(
       purchaseTemplate ? '/orders/export-purchases' : '/orders/export',
-      { filters: queryFilters(filters), exportId },
+      { filters: queryFilters(filters), exportId, ...(exportFields ? { exportFields } : {}) },
       {
         responseType: 'blob',
         timeout: 10 * 60 * 1000,
