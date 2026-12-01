@@ -3,7 +3,7 @@ import { scanEvidence, trackingStatus } from '../lib/custom-tracking.js';
 import { config } from '../config.js';
 import { AppError, assert } from '../errors.js';
 import { getItem } from './orders.js';
-import { Op, col, fn, where as sqlWhere } from 'sequelize';
+import { QueryTypes, Op, col, fn, where as sqlWhere } from 'sequelize';
 import { deliverySnapshot, deliveryDisplay } from '../lib/tracking-delivery.js';
 import { createRequire } from 'node:module';
 import { db, Order, OrderItem, Purchase, Store, TrackingCarrier } from '../models.js';
@@ -257,7 +257,7 @@ async function lookupTracking(payload, options, started) {
   }
 }
 
-// 后台仅查询，不调用 register。使用单号游标，每批最多 40 个不同的单号。
+// 定制规则扫描仅查询；正式服自动注册另按单号录入时间处理。使用单号游标，每批最多 40 个不同的单号。
 export async function scanTrackingPage(after = '', options) {
   const rows = await Purchase.findAll({
     attributes: ['trackingNumber'],
@@ -427,8 +427,21 @@ export async function registerTracking(itemId, user, options = {}) {
     carrier === undefined || (Number.isSafeInteger(carrier) && carrier > 0),
     '承运商编码必须是正整数',
   );
-  const previous = await TrackingCarrier.findByPk(trackNo);
-  const selected = carrier || queryCarrier(trackNo, previous);
+  return withRegistrationLock(trackNo, (record, transaction) =>
+    registerNumber(trackNo, record, options, transaction, 'manual'),
+  );
+}
+
+async function withRegistrationLock(trackNo, work) {
+  await TrackingCarrier.findOrCreate({ where: { trackingNumber: trackNo } });
+  return db.transaction(async (transaction) => {
+    const record = await TrackingCarrier.findByPk(trackNo, { transaction, lock: true });
+    return work(record, transaction);
+  });
+}
+
+async function registerNumber(trackNo, record, options, transaction, source) {
+  const selected = options?.carrier || queryCarrier(trackNo, record);
   const data = await seventeenTrackRequest('register', trackingPayload(trackNo, selected), options);
   const rejection = data.rejected.find((entry) => entry?.number === trackNo);
   const alreadyRegistered = rejection?.error?.code === -18019901;
@@ -439,30 +452,25 @@ export async function registerTracking(itemId, user, options = {}) {
     Number.isSafeInteger(registration?.carrier) && registration.carrier > 0
       ? registration.carrier
       : selected;
-  let record = previous;
-  if (accepted && registered) {
-    record = await updateCarrier(trackNo, (current) => {
-      const changes = {
-        registeredCode: registered,
-        estimated: !selected && registration?.origin === 3,
-      };
-      if (registered !== current.registeredCode || current.scan?.state === 'unregistered')
-        changes.scan = { state: 'pending', checkedAt: Date.now() };
+  if (accepted) {
+    const changes = {
+      autoRegistration: { status: 'registered', at: Date.now(), source, alreadyRegistered },
+    };
+    if (registered) {
+      changes.registeredCode = registered;
+      changes.estimated = !selected && registration?.origin === 3;
       if (selected) changes.pairedCode = registered;
-      else assert(!current.pairedCode, '此运单的物流公司已更新，请刷新轨迹', 409);
-      if (registered !== current.registeredCode) changes.providers = null;
-      if (current.deliveryCarrier !== registered) {
+      if (registered !== record.registeredCode) changes.providers = null;
+      if (record.deliveryCarrier !== registered)
         Object.assign(changes, { delivery: null, deliveryCarrier: null, transitDays: null });
-      }
-      return changes;
-    });
-  }
-  if (accepted && !registered && previous?.scan?.state === 'unregistered') {
-    record = await updateCarrier(trackNo, (current) =>
-      current.scan?.state === 'unregistered'
-        ? { scan: { state: 'pending', checkedAt: Date.now() } }
-        : {},
-    );
+    }
+    if (
+      (registered && registered !== record.registeredCode) ||
+      record.scan?.state === 'unregistered' ||
+      !record.scan
+    )
+      changes.scan = { state: 'pending', checkedAt: Date.now() };
+    await record.update(changes, { transaction });
   }
   return {
     trackNo,
@@ -471,6 +479,139 @@ export async function registerTracking(itemId, user, options = {}) {
     carrierName: carrierLabel(record, trackNo),
     needsCarrier: !accepted && pairingErrors.has(rejection.error.code),
     rejection: accepted ? null : trackingError(rejection.error),
+  };
+}
+
+// 只选当前采购仍使用的内部单号。北京时间固定起点不会随下一周滚动。
+const registrationStart = '2026-11-30 00:00:00';
+const eligiblePurchase = `p.trackingNumberEnteredAt >= :start`;
+const batchSize = 10;
+const minute = 60_000;
+const quotaCodes = new Set([-18019907, -18019908]);
+const manualCodes = new Set([
+  ...pairingErrors,
+  -18010012,
+  -18010018,
+  -18010019,
+  -18010020,
+  -18010022,
+]);
+
+async function autoRegisterNumber(number, options) {
+  return withRegistrationLock(number, async (record, transaction) => {
+    const prior = record.autoRegistration;
+    if (['registered', 'manual'].includes(prior?.status) || prior?.retryAt > Date.now()) return 0;
+    const [purchase] = await db.query(
+      `SELECT p.id FROM purchases p WHERE ${eligiblePurchase}
+      AND TRIM(p.trackingNumber) = :number LIMIT 1`,
+      {
+        replacements: { start: registrationStart, number },
+        type: QueryTypes.SELECT,
+        transaction,
+      },
+    );
+    if (!purchase) return 0;
+    const carrier = queryCarrier(number, record);
+    // 超时或进程中断后，先向供应商核实，再决定是否发送注册请求。
+    const started = Date.now();
+    let code, evidence;
+    try {
+      const data = await seventeenTrackRequest(
+        'gettrackinfo',
+        trackingPayload(number, carrier),
+        options,
+      );
+      evidence = scanResult(number, data, carrier);
+      code = data.rejected.find((e) => e?.number === number)?.error?.code;
+      if (data.accepted.some((e) => e?.number === number) || code === -18019909) {
+        await record.update(
+          {
+            ...scanChange(record, evidence, started),
+            autoRegistration: { status: 'registered', at: Date.now(), source: 'lookup' },
+          },
+          { transaction },
+        );
+        return 0;
+      }
+      if (code === -18019902) {
+        const result = await registerNumber(number, record, options, transaction, 'automatic');
+        if (result.accepted) return 0;
+        code = result.rejection.code;
+      }
+    } catch (error) {
+      if (!(error instanceof AppError) || error.status !== 502) throw error;
+      await record.update(
+        { autoRegistration: { status: 'retry', retryAt: Date.now() + 5 * minute } },
+        { transaction },
+      );
+      console.error('自动注册请求失败，将先核实供应商状态再重试', error.message);
+      return 5 * minute;
+    }
+    const delay = quotaCodes.has(code) ? 60 * minute : 5 * minute;
+    const autoRegistration = manualCodes.has(code)
+      ? { status: 'manual', code }
+      : { status: 'retry', code, retryAt: Date.now() + delay };
+    await record.update(
+      { ...scanChange(record, evidence, started), autoRegistration },
+      { transaction },
+    );
+    return quotaCodes.has(code) ? delay : 0;
+  });
+}
+
+export async function processTrackingRegistrations(options, stopping = () => false) {
+  if (config.environment.name !== 'production' || process.env.NODE_ENV !== 'production')
+    return minute;
+  const rows = await db.query(
+    `SELECT DISTINCT TRIM(p.trackingNumber) AS number
+    FROM purchases p LEFT JOIN tracking_carriers c ON c.trackingNumber = TRIM(p.trackingNumber)
+    WHERE ${eligiblePurchase} AND TRIM(p.trackingNumber) REGEXP '^[A-Za-z0-9-]{5,50}$'
+      AND (c.autoRegistration IS NULL OR (
+        JSON_UNQUOTE(JSON_EXTRACT(c.autoRegistration, '$.status')) = 'retry' AND
+        CAST(JSON_UNQUOTE(JSON_EXTRACT(c.autoRegistration, '$.retryAt')) AS UNSIGNED) <= :now))
+    ORDER BY number LIMIT ${batchSize}`,
+    {
+      replacements: { start: registrationStart, now: Date.now() },
+      type: QueryTypes.SELECT,
+    },
+  );
+  for (const { number } of rows) {
+    if (stopping()) break;
+    const pause = await autoRegisterNumber(number, options);
+    if (pause) return pause;
+  }
+  return rows.length === batchSize ? 5000 : minute;
+}
+
+export function startTrackingRegistration() {
+  if (
+    config.environment.name !== 'production' ||
+    process.env.NODE_ENV !== 'production' ||
+    !config.seventeenTrack.apiKey
+  )
+    return async () => {};
+  let stopped = false,
+    timer,
+    active;
+  const schedule = (delay) => {
+    if (!stopped)
+      timer = setTimeout(() => {
+        active = run();
+      }, delay).unref();
+  };
+  async function run() {
+    try {
+      schedule(await processTrackingRegistrations(undefined, () => stopped));
+    } catch (error) {
+      console.error('17TRACK 自动注册稍后重试', error.message);
+      schedule(5 * minute);
+    }
+  }
+  schedule(5000);
+  return async () => {
+    stopped = true;
+    clearTimeout(timer);
+    await active;
   };
 }
 

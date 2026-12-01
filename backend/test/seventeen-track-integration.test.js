@@ -488,3 +488,101 @@ test('需要定制在服务端筛选，列表计数、物流页、日期变更�
     1,
   );
 });
+
+test('正式自动注册按当前内部单号录入时间补录、并发去重，换号重扫，测试站只读', async () => {
+  const { processTrackingRegistrations } = await import('../src/services/seventeen-track.js');
+  const { migrateTrackingRegistration } =
+    await import('../src/migrations/tracking-registration.js');
+  const { AuditLog } = await import('../src/models.js');
+  const prevMode = process.env.NODE_ENV,
+    prevEnvironment = config.environment.name;
+  const old = '2026-11-29 23:59:59',
+    monday = '2026-11-30 00:00:00';
+  const seen = [],
+    registered = [];
+  const options = {
+    transport: async (url, { body }) => {
+      const [{ number, carrier }] = JSON.parse(body);
+      const register = url.endsWith('/register');
+      if (register) registered.push(number);
+      else seen.push(number);
+      if (number === '009987654321') assert.equal(carrier, 100003);
+      const exists = number === 'EXISTS-01';
+      const code = register ? (number === 'NEEDS-CARRIER' ? -18019903 : 0) : exists ? 0 : -18019902;
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            accepted: code ? [] : [{ number, carrier: 100003 }],
+            rejected: code ? [{ number, error: { code } }] : [],
+          },
+        }),
+      );
+    },
+  };
+  try {
+    process.env.NODE_ENV = 'production';
+    globalThis.fetch = options.transport;
+    // 此前测试用的采购单不属于本批。
+    await db.query('UPDATE purchases SET trackingNumberEnteredAt=NULL, createdAt=?', {
+      replacements: [old],
+    });
+    const order = await Order.create({ orderNumber: 'AUTO-REGRESSION' });
+    async function purchase(number, created, auditAfter) {
+      const row = await OrderItem.create({
+        orderId: order.id,
+        purchaseChannelKey: '',
+        orderDate: '2026-11-01',
+      });
+      const p = await Purchase.create({ itemId: row.id, trackingNumber: number });
+      await db.query('UPDATE purchases SET trackingNumberEnteredAt=NULL, createdAt=? WHERE id=?', {
+        replacements: [created, p.id],
+      });
+      if (auditAfter)
+        await AuditLog.create({
+          action: 'update_record',
+          entityId: String(p.id),
+          createdAt: new Date('2026-11-30T00:00:00+08:00'),
+          details: {
+            resource: 'purchases',
+            changes: { trackingNumber: { before: null, after: auditAfter } },
+          },
+        });
+      return p;
+    }
+    const historic = await purchase('HISTORIC', old);
+    const audited = await purchase('009987654321', old, '009987654321');
+    await purchase('009987654321', monday);
+    await purchase('EXISTS-01', monday);
+    await purchase('NEEDS-CARRIER', monday);
+    await purchase('STALE-01', old, 'REPLACED-NO');
+    await migrateTrackingRegistration();
+    await migrateTrackingRegistration();
+    await audited.reload();
+    assert.equal(audited.trackingNumberEnteredAt?.toISOString(), '2026-11-29T16:00:00.000Z');
+    config.environment.name = 'staging';
+    await processTrackingRegistrations();
+    assert.deepEqual(seen, []);
+    config.environment.name = 'production';
+    await Promise.all([
+      processTrackingRegistrations(),
+      processTrackingRegistrations(),
+    ]);
+    assert.deepEqual([...registered].sort(), ['009987654321', 'NEEDS-CARRIER']);
+    assert.ok(seen.includes('EXISTS-01'));
+    assert.ok(!seen.includes('STALE-01') && !seen.includes('HISTORIC'));
+    await historic.reload();
+    await historic.update({ trackingNumber: 'FUTURE-01' });
+    assert.ok(historic.trackingNumberEnteredAt);
+    const entered = historic.trackingNumberEnteredAt.getTime();
+    await historic.update({ followupNote: 'test' });
+    assert.equal(historic.trackingNumberEnteredAt.getTime(), entered);
+    await processTrackingRegistrations();
+    assert.deepEqual(registered.sort(), ['009987654321', 'FUTURE-01', 'NEEDS-CARRIER']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    config.environment.name = prevEnvironment;
+    if (prevMode === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevMode;
+  }
+});

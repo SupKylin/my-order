@@ -1,3 +1,4 @@
+import { migrateTrackingRegistration } from '../src/migrations/tracking-registration.js';
 import { migrateTrackingDelivery } from '../src/migrations/tracking-delivery.js';
 import { db } from '../src/models.js';
 import { migrateProcurementConversations } from '../src/migrations/procurement-conversations.js';
@@ -20,6 +21,7 @@ try {
   await migrateTrackingDelivery();
   await migrateWalmart();
   await migratePermissionsAudit();
+  await migrateTrackingRegistration();
   await migrateHome();
   await migratePurchaseAfterSales();
   await migrateProcurementConversations();
