@@ -519,8 +519,8 @@ test('正式自动注册按当前内部单号录入时间补录、并发去重�
         JSON.stringify({
           code: 0,
           data: {
-            accepted: code ? [] : [{ number, carrier: 100003 }],
-            rejected: code ? [{ number, error: { code } }] : [],
+            accepted: code ? [] : [{ number: number.toUpperCase(), carrier: 100003 }],
+            rejected: code ? [{ number: number.toUpperCase(), error: { code } }] : [],
           },
         }),
       );
@@ -570,21 +570,18 @@ test('正式自动注册按当前内部单号录入时间补录、并发去重�
     await processTrackingRegistrations();
     assert.deepEqual(seen, []);
     config.environment.name = 'production';
-    await Promise.all([
-      processTrackingRegistrations(),
-      processTrackingRegistrations(),
-    ]);
+    await Promise.all([processTrackingRegistrations(), processTrackingRegistrations()]);
     assert.deepEqual([...registered].sort(), ['009987654321', 'NEEDS-CARRIER']);
     assert.ok(seen.includes('EXISTS-01'));
     assert.ok(!seen.includes('STALE-01') && !seen.includes('HISTORIC'));
     await historic.reload();
-    await historic.update({ trackingNumber: 'FUTURE-01' });
+    await historic.update({ trackingNumber: 'future-01' });
     assert.ok(historic.trackingNumberEnteredAt);
     const entered = historic.trackingNumberEnteredAt.getTime();
     await historic.update({ followupNote: 'test' });
     assert.equal(historic.trackingNumberEnteredAt.getTime(), entered);
     await processTrackingRegistrations();
-    assert.deepEqual(registered.sort(), ['009987654321', 'FUTURE-01', 'NEEDS-CARRIER']);
+    assert.deepEqual(registered.sort(), ['009987654321', 'NEEDS-CARRIER', 'future-01']);
   } finally {
     globalThis.fetch = originalFetch;
     config.environment.name = prevEnvironment;
