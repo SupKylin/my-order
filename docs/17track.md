@@ -40,7 +40,7 @@ TBA、USPS 合作伙伴、当前配送异常、实际送达地址与订单不符
 
 ## 正式服自动注册
 
-正式版 `20261201090849881-6ff9f1` 已完成数据库备份、增量迁移和健康检查，发布状态保存在 `/www/backup/my-order/releases/20261201090849881-6ff9f1/state.json`。采购表的 `trackingNumberEnteredAt` 为可空 DATETIME，按单号的处理结果保存在 `tracking_carriers.autoRegistration`。
+正式版 `20261201091914235-44f7b0` 已完成数据库备份、增量迁移和健康检查，发布状态保存在 `/www/backup/my-order/releases/20261201091914235-44f7b0/state.json`。采购表的 `trackingNumberEnteredAt` 为可空 DATETIME，按单号的处理结果保存在 `tracking_carriers.autoRegistration`。首批 157 个有效内部单号全部扫描，136 个新注册、16 个已注册，2 个待人工匹配承运商，3 个因 USPS 暂不接受注册（-18019823）延后重试。
 
 从北京时间 2026-11-30 00:00 起，正式服按采购内部物流单号的录入时间自动注册 17TRACK。旧订单新填或更换单号同样纳入，清空单号即移出待处理范围。改动其他字段或重复保存同号不会改变录入时间。升级前已存在的单号根据采购字段变更日志回填；周一起新建的采购记录即使缺少日志，其当前单号也属于范围。
 
