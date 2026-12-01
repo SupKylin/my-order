@@ -2,6 +2,9 @@
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { channelChangesApi } from '../api/channel-change-tickets';
+import { orderApi } from '../api/orders';
+import { useOrderTablePreferences } from '../composables/useOrderTablePreferences';
+import OrderExportDialog from '../components/orders/OrderExportDialog.vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useMeta } from '../stores/meta';
 import { useAuth } from '../stores/auth';
@@ -19,6 +22,17 @@ const route = useRoute(),
 const meta = useMeta();
 const exportBusy = ref(false);
 const auth = useAuth();
+const exportDialog = ref(false),
+  exportDialogOpening = ref(false),
+  exportPreferencesSaving = ref(false),
+  exportColumns = ref([]),
+  selectedExportColumns = ref([]);
+const {
+  preferences: orderPreferences,
+  ready: exportPreferencesReady,
+  load: loadExportPreferences,
+  save: saveExportPreferences,
+} = useOrderTablePreferences(auth, ref([]));
 const assignmentAllowed = computed(() => canAssignChannel(auth.user?.role));
 const table = ref(null),
   selected = ref([]),
@@ -108,13 +122,57 @@ function ticketChanged() {
   clearSelection();
   load();
 }
-async function exportRows() {
+async function openExportDialog() {
+  if (exportBusy.value || exportDialogOpening.value) return;
+  exportDialogOpening.value = true;
+  try {
+    const [available] = await Promise.all([orderApi.exportFields(), loadExportPreferences()]);
+    if (!exportPreferencesReady.value) return;
+    const byKey = new Map(available.map((column) => [column.key, column]));
+    const savedOrder = orderPreferences.value?.exportOrder || [];
+    const orderedKeys = [
+      ...savedOrder.filter((key) => byKey.has(key)),
+      ...available.map(({ key }) => key).filter((key) => !savedOrder.includes(key)),
+    ];
+    exportColumns.value = orderedKeys.map((key) => byKey.get(key));
+    selectedExportColumns.value = (orderPreferences.value?.exportColumns || orderedKeys).filter(
+      (key) => byKey.has(key),
+    );
+    if (!selectedExportColumns.value.length) selectedExportColumns.value = [...orderedKeys];
+    exportDialog.value = true;
+  } catch (error) {
+    if (!error?.response) ElMessage.error(error?.message || '导出字段加载失败，请重试');
+  } finally {
+    exportDialogOpening.value = false;
+  }
+}
+async function applyExportSelection(value) {
+  if (exportPreferencesSaving.value || !value.exportFields.length) return;
+  exportPreferencesSaving.value = true;
+  try {
+    const saved = await saveExportPreferences({
+      order: orderPreferences.value?.order || [],
+      hidden: orderPreferences.value?.hidden || [],
+      exportOrder: value.exportOrder,
+      exportColumns: value.exportFields,
+    });
+    if (!saved) return;
+    exportDialog.value = false;
+    await exportRows(value.exportFields);
+  } finally {
+    exportPreferencesSaving.value = false;
+  }
+}
+async function exportRows(exportFields) {
   if (exportBusy.value) return;
   exportBusy.value = true;
   try {
     const blob = await channelChangesApi.export(
       { ...applied },
-      crypto.randomUUID().replaceAll('-', ''),
+      Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+        n.toString(16).padStart(2, '0'),
+      ).join(''),
+      exportFields,
     );
     const url = URL.createObjectURL(blob),
       link = document.createElement('a');
@@ -130,6 +188,8 @@ async function exportRows() {
       } catch {
         ElMessage.error('导出失败，请稍后重试');
       }
+    } else if (!error.response) {
+      ElMessage.error('导出失败，请稍后重试');
     }
   } finally {
     exportBusy.value = false;
@@ -268,7 +328,11 @@ onBeforeUnmount(() => {
           @click="closeSelected"
           >批量关闭工单</el-button
         >
-        <el-button :loading="exportBusy" :disabled="loading" @click="exportRows">导出订单</el-button
+        <el-button
+          :loading="exportBusy || exportDialogOpening"
+          :disabled="loading"
+          @click="openExportDialog"
+          >导出订单</el-button
         ><el-button :loading="loading || optionsLoading" @click="refresh">刷新</el-button>
       </div>
     </div>
@@ -463,6 +527,14 @@ onBeforeUnmount(() => {
       </el-select>
     </el-form-item>
   </AssignmentDialog>
+  <OrderExportDialog
+    v-if="exportDialog"
+    :columns="exportColumns"
+    :selected="selectedExportColumns"
+    :saving="exportPreferencesSaving || exportBusy"
+    @close="exportDialog = false"
+    @export="applyExportSelection"
+  />
   <ChannelChangeDrawer
     v-if="route.query.ticket"
     :ticket-id="route.query.ticket"

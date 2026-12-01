@@ -24,7 +24,11 @@ export function createChannelChangesRouter() {
     const progress = beginExport(req.body?.exportId, req.user.id);
     try {
       const itemIds = await channelChangeExportItems(req.body?.filters || {}, req.user);
-      await exportOrders({}, res, false, { user: req.user, progress, itemIds });
+      await exportOrders({ exportFields: req.body?.exportFields }, res, false, {
+        user: req.user,
+        progress,
+        itemIds,
+      });
     } catch (error) {
       progress({ stage: 'failed' });
       throw error;
