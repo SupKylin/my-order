@@ -21,10 +21,12 @@ import {
   registerTracking,
   trackingCarriers,
 } from '../services/seventeen-track.js';
+import { orderExportColumns } from '../lib/order-export-columns.js';
 
 export function createOrdersRouter() {
   const router = Router();
   router.get('/orders', async (req, res) => res.json(await listOrders(req.query, req.user)));
+  router.get('/orders/export-fields', (_req, res) => res.json(orderExportColumns));
   router.get('/orders/export-progress/:id', (req, res) =>
     res.json(exportProgress(req.params.id, req.user.id)),
   );

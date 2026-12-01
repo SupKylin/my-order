@@ -40,7 +40,8 @@ export function canViewAllActivity(role) {
 
 export const canAssignChannel = (role) => ['admin', 'purchasing'].includes(role);
 export const canEditPurchaseNotes = canAssignChannel;
-export const canCloseOrders = (role) => ['admin', 'supervisor', 'purchasing'].includes(role);
+export const canCloseOrders = (role) =>
+  ['admin', 'supervisor', 'purchasing', 'operations'].includes(role);
 
 export const landingPath = (role) =>
   role === 'externalPurchasing' ? '/external-purchase-orders' : '/home';

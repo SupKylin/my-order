@@ -34,7 +34,7 @@ export const rolePermissions = {
     'purchase-notes',
     'close-orders',
   ],
-  operations: [...common, 'risk-addresses', 'orderStatus'],
+  operations: [...common, 'risk-addresses', 'orderStatus', 'close-orders'],
 };
 /** 全部账号的日志/导入结果读取，与账号管理权限分离。 */
 export function canViewAllActivity(user) {

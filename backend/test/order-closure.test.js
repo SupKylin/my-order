@@ -22,11 +22,11 @@ test('已关闭订单被统一人工写入策略拒绝', () => {
   assert.doesNotThrow(() => assertOrderEditable({ isManuallyClosed: false }));
 });
 
-test('只有管理员、主管和采购角色拥有关闭权限', () => {
+test('管理员、主管、采购和运营角色拥有关闭权限', () => {
   assert.ok(rolePermissions.admin.includes('*'));
-  for (const role of ['supervisor', 'purchasing'])
+  for (const role of ['supervisor', 'purchasing', 'operations'])
     assert.ok(rolePermissions[role].includes('close-orders'));
-  assert.equal(rolePermissions.operations.includes('close-orders'), false);
+  assert.equal(rolePermissions.externalPurchasing.includes('close-orders'), false);
 });
 
 test('是否关闭订单筛选接受已关闭和未关闭，并与导出共用服务端筛选', () => {

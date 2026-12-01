@@ -46,7 +46,10 @@ export function useOrderTablePreferences(auth, columns) {
     const current = generation;
     saving.value = true;
     try {
-      const result = await authApi.saveOrderTablePreferences(value);
+      const result = await authApi.saveOrderTablePreferences({
+        ...(preferences.value || {}),
+        ...value,
+      });
       if (current !== generation) return false;
       preferences.value = result.preferences;
       return true;
@@ -57,5 +60,5 @@ export function useOrderTablePreferences(auth, columns) {
       saving.value = false;
     }
   }
-  return { ordered, visible, ready, saving, save, load };
+  return { preferences, ordered, visible, ready, saving, save, load };
 }

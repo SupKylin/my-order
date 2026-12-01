@@ -34,6 +34,9 @@ import LossMarkDialog from '../components/orders/LossMarkDialog.vue';
 const OrderColumnSettings = defineAsyncComponent(
   () => import('../components/orders/OrderColumnSettings.vue'),
 );
+const OrderExportDialog = defineAsyncComponent(
+  () => import('../components/orders/OrderExportDialog.vue'),
+);
 const OrderEditor = defineAsyncComponent(() => import('../components/OrderEditor.vue'));
 const TrackingDialog = defineAsyncComponent(
   () => import('../components/orders/TrackingDialog.vue'),
@@ -234,6 +237,11 @@ async function batchOrderClosure(isManuallyClosed) {
 }
 const columnDialog = ref(false);
 const columnsOpening = ref(false);
+const exportDialog = ref(false);
+const exportDialogOpening = ref(false);
+const exportPreferencesSaving = ref(false);
+const exportColumns = ref([]);
+const selectedExportColumns = ref([]);
 const batchOrderDialog = ref(false);
 const batchOrderDraft = ref('');
 const exportBusy = ref(false);
@@ -324,6 +332,7 @@ const allColumns = computed(() => orderColumns(meta.fields));
 const {
   ordered: orderedColumns,
   visible: visibleColumns,
+  preferences: orderPreferences,
   ready: columnsReady,
   saving: columnsSaving,
   save: saveColumns,
@@ -362,7 +371,52 @@ async function applyColumns(value) {
     ElMessage.success('表头设置已保存到当前账号');
   }
 }
-async function exportOrderRows(purchaseTemplate = false) {
+async function openExportDialog() {
+  if (exportBusy.value || exportDialogOpening.value) return;
+  exportDialogOpening.value = true;
+  try {
+    await meta.load();
+    if (!columnsReady.value) await loadColumns();
+    if (!columnsReady.value) return;
+    const available = await orderApi.exportFields();
+    const byKey = new Map(available.map((column) => [column.key, column]));
+    const savedOrder = orderPreferences.value?.exportOrder || [];
+    const orderedKeys = [
+      ...savedOrder.filter((key) => byKey.has(key)),
+      ...available.map(({ key }) => key).filter((key) => !savedOrder.includes(key)),
+    ];
+    exportColumns.value = orderedKeys.map((key) => byKey.get(key));
+    selectedExportColumns.value = (orderPreferences.value?.exportColumns || orderedKeys).filter(
+      (key) => byKey.has(key),
+    );
+    if (!selectedExportColumns.value.length) selectedExportColumns.value = [...orderedKeys];
+    exportDialog.value = true;
+  } catch (error) {
+    if (!error?.response) ElMessage.error(error?.message || '导出字段加载失败，请重试');
+  } finally {
+    exportDialogOpening.value = false;
+  }
+}
+async function applyExportSelection(value) {
+  if (exportPreferencesSaving.value || !value.exportFields.length) return;
+  exportPreferencesSaving.value = true;
+  try {
+    const saved = await saveColumns({
+      order: orderedColumns.value.map(({ key }) => key),
+      hidden: allColumns.value
+        .filter(({ key }) => !visibleColumns.value.some((column) => column.key === key))
+        .map(({ key }) => key),
+      exportOrder: value.exportOrder,
+      exportColumns: value.exportFields,
+    });
+    if (!saved) return;
+    exportDialog.value = false;
+    await exportOrderRows(false, value.exportFields);
+  } finally {
+    exportPreferencesSaving.value = false;
+  }
+}
+async function exportOrderRows(purchaseTemplate = false, exportFields) {
   if (exportBusy.value) return;
   exportBusy.value = true;
   exportMessage.value = '正在查询符合筛选条件的订单…';
@@ -388,7 +442,12 @@ async function exportOrderRows(purchaseTemplate = false) {
   };
   timer = setTimeout(poll, 700);
   try {
-    const file = await orderApi.export({ ...appliedFilters.value }, purchaseTemplate, exportId);
+    const file = await orderApi.export(
+      { ...appliedFilters.value },
+      purchaseTemplate,
+      exportId,
+      exportFields,
+    );
     const url = URL.createObjectURL(file);
     const link = document.createElement('a');
     const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
@@ -587,7 +646,10 @@ async function submitStatus() {
             @click="openFollowupDialog"
             >批量修改跟单备注</el-button
           >
-          <el-button :icon="Download" :loading="exportBusy" @click="exportOrderRows()"
+          <el-button
+            :icon="Download"
+            :loading="exportBusy || exportDialogOpening"
+            @click="openExportDialog"
             >导出订单</el-button
           >
           <el-button
@@ -1108,5 +1170,13 @@ async function submitStatus() {
     :saving="columnsSaving"
     @close="columnDialog = false"
     @save="applyColumns"
+  />
+  <OrderExportDialog
+    v-if="exportDialog"
+    :columns="exportColumns"
+    :selected="selectedExportColumns"
+    :saving="exportPreferencesSaving || exportBusy"
+    @close="exportDialog = false"
+    @export="applyExportSelection"
   />
 </template>
