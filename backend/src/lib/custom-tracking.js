@@ -1,4 +1,5 @@
-import { nodeTime, pickupTime, signature } from './tracking-delivery.js';
+import { isWfsOrder } from './order-write-policy.js';
+import { eventInstant, nodeTime, pickupTime, signature } from './tracking-delivery.js';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const warehouses = require('../assets/warehouse-cities.json');
@@ -147,6 +148,16 @@ export function scanEvidence(entry) {
         e.location),
   );
   const distinct = new Map(all.map((e) => [eventKey(e), e]));
+  const latest = eventInstant(info.latest_event);
+  const times = all.map(eventInstant);
+  // 如最新节点未给出可靠时间，不能仅凭某条更早的有时区轨迹断定停滞。
+  const lastEventAt =
+    Number.isFinite(latest) || times.every(Number.isFinite)
+      ? times.reduce(
+          (last, t) => (Number.isFinite(t) && (last == null || t > last) ? t : last),
+          null,
+        )
+      : null;
   const { event: signed, actual, hasSignedEvent } = signature(info, all);
   const destination = signed ? place(signed.address, signed.location) : null;
   const codes = providers.map((p) => p.provider?.key);
@@ -172,6 +183,7 @@ export function scanEvidence(entry) {
   return {
     state: 'checked',
     count: distinct.size,
+    lastEventAt,
     providerStatus: status || null,
     delivered: status === 'Delivered' || Boolean(actual || hasSignedEvent),
     shipDay: shipmentDay(info, all),
@@ -185,12 +197,25 @@ export function scanEvidence(entry) {
   };
 }
 
-export function trackingStatus(record) {
+function hasStalled(record, now) {
+  const scan = record?.scan;
+  return (
+    scan?.state === 'checked' &&
+    scan.count > 0 &&
+    !scan.delivered &&
+    !record.delivery?.delivered &&
+    Number.isFinite(scan.lastEventAt) &&
+    now - scan.lastEventAt >= 72 * 60 * 60 * 1000
+  );
+}
+
+export function trackingStatus(record, now = Date.now()) {
   const scan = record?.scan;
   if (scan?.apiError || scan?.exception || scan?.providerStatus === 'Expired') return '物流异常';
   if (scan?.delivered || record?.delivery?.delivered) return '已送达';
   if (scan?.state === 'unregistered') return '待注册';
   if (scan?.state !== 'checked') return '待查询';
+  if (hasStalled(record, now)) return '物流异常';
   if (scan.count <= 1 || ['InfoReceived', 'NotFound'].includes(scan.providerStatus))
     return '待发货';
   if (scan.providerStatus || record?.delivery?.pickup || scan.count > 1) return '在途中';
@@ -199,23 +224,27 @@ export function trackingStatus(record) {
 
 export function customTrackingReview(row, record, now = Date.now()) {
   const number = String(row.trackingNumber || '').trim();
-  if (!number) return null;
-  const scan = record?.scan;
+  const scan = number ? record?.scan : null;
+  const pendingRegistration = scan?.state === 'unregistered';
+  if (row.platformOrderStatus !== '已确认' || isWfsOrder(row))
+    return { reasons: [], upcoming: null, pendingRegistration };
+  const due =
+    Date.parse(String(row.platformShipDate || '').slice(0, 10) + 'T00:00:00-08:00') - 3 * 86400000;
+  if (!number && !Number.isFinite(due)) return null;
   const reasons = [];
   if (/^TBA[0-9A-Z]+$/i.test(number)) reasons.push('TBA 单号');
   const shipDay = scan?.shipDay || record?.delivery?.pickup?.slice(0, 10);
   if (row.orderDate && shipDay && row.orderDate >= shipDay)
     reasons.push('出单日期未早于物流发货日期');
   if (scan?.partner) reasons.push('USPS 合作伙伴单号');
-  const due =
-    Date.parse(String(row.platformShipDate || '').slice(0, 10) + 'T00:00:00-08:00') - 3 * 86400000;
-  let timedReason = null;
+  let timedReason = number ? null : '尚未填写内部物流单号';
   if (scan?.state === 'checked' && Number.isFinite(due)) {
     if (scan.count === 1) timedReason = '仅一条物流轨迹';
     if (scan.count === 0) timedReason = '查不到物流轨迹';
   }
   if (timedReason && now >= due) reasons.push(timedReason);
   if (scan?.exception) reasons.push('物流异常');
+  if (number && hasStalled(record, now)) reasons.push('物流轨迹已连续 72 小时未更新');
   if (addressMismatch(row, scan?.destination)) reasons.push('实际送达地址与订单地址不一致');
   if (scan?.firstTwoWarehouseMatch) reasons.push('最早两条物流轨迹中有城市及州匹配 WFS/FBA 仓库');
   if (
@@ -226,6 +255,6 @@ export function customTrackingReview(row, record, now = Date.now()) {
   return {
     reasons,
     upcoming: timedReason && now < due ? { reason: timedReason, at: due } : null,
-    pendingRegistration: scan?.state === 'unregistered',
+    pendingRegistration,
   };
 }

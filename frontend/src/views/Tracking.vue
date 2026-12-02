@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
 import { Search, Refresh, View } from '@element-plus/icons-vue';
+import LogisticsStatusFilter from '../components/orders/LogisticsStatusFilter.vue';
 import { orderApi } from '../api/orders';
 import { useAuth } from '../stores/auth';
 import TrackingDialog from '../components/orders/TrackingDialog.vue';
@@ -13,6 +14,7 @@ const tab = ref('shipments');
 const pageContainer = ref(null);
 const draft = ref('');
 const query = ref('');
+const logisticsStatus = ref('');
 const needsCustom = ref('');
 const appliedNeedsCustom = ref('');
 const rows = ref([]);
@@ -30,6 +32,7 @@ async function loadShipments() {
     const result = await orderApi.trackingItems({
       q: query.value,
       needsCustom: appliedNeedsCustom.value,
+      logisticsStatus: logisticsStatus.value,
       page: page.value,
       pageSize: pageSize.value,
     });
@@ -103,6 +106,11 @@ onMounted(loadShipments);
               value="false"
             />
           </el-select>
+          <LogisticsStatusFilter
+            v-model="logisticsStatus"
+            style="width: 155px"
+            @change="searchShipments"
+          />
           <el-button type="primary" :icon="Search" :loading="loading" @click="searchShipments"
             >查询</el-button
           >

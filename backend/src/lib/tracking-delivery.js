@@ -20,6 +20,20 @@ export function nodeTime(node) {
   return timestamp(node?.time_iso) || timestamp(node?.time_utc) || timestamp(local);
 }
 
+// 仅在承运商给出时区或明确标为 UTC 时，将轨迹时间转换为绝对时间。
+export function eventInstant(node) {
+  const utc = timestamp(node?.time_utc);
+  const raw = node?.time_raw;
+  const local = raw?.time && timestamp(raw.date + 'T' + raw.time + (raw.timezone || ''));
+  for (const value of [utc, timestamp(node?.time_iso), local]) {
+    if (!value || value.length <= 10) continue;
+    const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/.test(value);
+    if (!zoned && value !== utc) continue;
+    return Date.parse(value.replace(' ', 'T') + (zoned ? '' : 'Z'));
+  }
+  return null;
+}
+
 function trackingEvents(info) {
   const providers = Array.isArray(info.tracking?.providers) ? info.tracking.providers : [];
   return [

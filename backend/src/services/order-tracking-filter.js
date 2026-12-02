@@ -5,25 +5,34 @@ import { assert } from '../errors.js';
 
 export async function withTrackingReview(rows, now) {
   const numbers = [...new Set(rows.map((row) => row.trackingNumber?.trim()).filter(Boolean))];
-  if (!numbers.length) return rows;
-  const records = await TrackingCarrier.findAll({
-    where: { trackingNumber: numbers },
-    attributes: ['trackingNumber', 'scan', 'estimated', 'registeredCode', 'delivery'],
-  });
+  const records = numbers.length
+    ? await TrackingCarrier.findAll({
+        where: { trackingNumber: numbers },
+        attributes: ['trackingNumber', 'scan', 'estimated', 'registeredCode', 'delivery'],
+      })
+    : [];
   const byNumber = new Map(records.map((r) => [r.trackingNumber, r]));
   for (const row of rows) {
     const record = byNumber.get(row.trackingNumber?.trim());
     row.customTracking = customTrackingReview(row, record, now);
-    row.logisticsStatus = row.trackingNumber?.trim() ? trackingStatus(record) : null;
+    row.logisticsStatus = row.trackingNumber?.trim() ? trackingStatus(record, now) : null;
   }
   return rows;
 }
 
-// 先按原筛选和店铺权限缩小范围，再按同一套定制规则决定分页、计数和导出使用的明细 ID。
-export async function applyCustomTrackingFilter(filters, value, now) {
-  if (value == null || value === '') return filters;
-  assert([true, false, 'true', 'false'].includes(value), '需要定制筛选无效');
-  const required = value === true || value === 'true';
+// 先按原筛选和店铺权限缩小范围，再按定制和物流状态决定分页、计数和导出使用的明细 ID。
+export async function applyTrackingFilters(filters, { needsCustom, logisticsStatus } = {}, now) {
+  const filterCustom = needsCustom != null && needsCustom !== '';
+  const filterStatus = logisticsStatus != null && logisticsStatus !== '';
+  if (!filterCustom && !filterStatus) return filters;
+  if (filterCustom)
+    assert([true, false, 'true', 'false'].includes(needsCustom), '需要定制筛选无效');
+  if (filterStatus)
+    assert(
+      ['待发货', '在途中', '已送达', '物流异常'].includes(logisticsStatus),
+      '物流状态筛选无效',
+    );
+  const required = needsCustom === true || needsCustom === 'true';
   const matching = [];
   let after = 0;
   const include = filters.include.map((i) => ({
@@ -33,6 +42,8 @@ export async function applyCustomTrackingFilter(filters, value, now) {
   }));
   const attributes = [
     'id',
+    'platformOrderStatus',
+    'fulfillmentParty',
     'orderDate',
     'platformShipDate',
     'city',
@@ -53,7 +64,9 @@ export async function applyCustomTrackingFilter(filters, value, now) {
       raw: true,
     });
     for (const row of await withTrackingReview(rows, now)) {
-      if (Boolean(row.customTracking?.reasons.length) === required) matching.push(row.id);
+      if (filterCustom && Boolean(row.customTracking?.reasons.length) !== required) continue;
+      if (filterStatus && row.logisticsStatus !== logisticsStatus) continue;
+      matching.push(row.id);
     }
     if (rows.length < 500) break;
     after = rows.at(-1).id;

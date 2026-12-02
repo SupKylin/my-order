@@ -1,4 +1,5 @@
-import { applyCustomTrackingFilter } from './order-tracking-filter.js';
+import { setTimeout as wait } from 'node:timers/promises';
+import { applyTrackingFilters } from './order-tracking-filter.js';
 import { scanEvidence, trackingStatus } from '../lib/custom-tracking.js';
 import { config } from '../config.js';
 import { AppError, assert } from '../errors.js';
@@ -223,13 +224,18 @@ async function currentShipment(itemId, user) {
   return { trackNo, purchaseShipDate: item.purchaseShipDate };
 }
 
+// 17TRACK 会把部分含字母的单号转为大写；保留采购原值及前导零，仅规范化响应比对。
+function matchesNumber(entry, number) {
+  return typeof entry?.number === 'string' && entry.number.toUpperCase() === number.toUpperCase();
+}
+
 function scanResult(number, data, carrier) {
-  const candidates = data.accepted.filter((e) => e?.number === number);
+  const candidates = data.accepted.filter((e) => matchesNumber(e, number));
   const matched = carrier ? candidates.find((e) => e.carrier === carrier) : null;
   const entry = matched || (candidates.length === 1 ? candidates[0] : null);
   if (entry) return scanEvidence(entry);
   if (candidates.length) return { state: 'ambiguous' };
-  const error = data.rejected.find((e) => e?.number === number)?.error?.code;
+  const error = data.rejected.find((e) => matchesNumber(e, number))?.error?.code;
   if (error === -18019902) return { state: 'unregistered' };
   if (error === -18019909) return { state: 'checked', count: 0 };
   return { apiError: true };
@@ -329,12 +335,12 @@ export async function getTracking(itemId, user, options) {
   const started = Date.now();
   const data = await lookupTracking(trackingPayload(trackNo, carrier), options, started);
   const rejected = data.rejected
-    .filter((entry) => entry?.number === trackNo)
+    .filter((entry) => matchesNumber(entry, trackNo))
     .map((entry) => {
       const error = trackingError(entry.error);
       return { error: { code: error.code, msg: error.message } };
     });
-  const accepted = data.accepted.filter((entry) => entry?.number === trackNo);
+  const accepted = data.accepted.filter((entry) => matchesNumber(entry, trackNo));
   const shipments = accepted.map((entry) => {
     const shipment = publicShipment(entry);
     if (accepted.length > 1) {
@@ -443,9 +449,9 @@ async function withRegistrationLock(trackNo, work) {
 async function registerNumber(trackNo, record, options, transaction, source) {
   const selected = options?.carrier || queryCarrier(trackNo, record);
   const data = await seventeenTrackRequest('register', trackingPayload(trackNo, selected), options);
-  const rejection = data.rejected.find((entry) => entry?.number === trackNo);
+  const rejection = data.rejected.find((entry) => matchesNumber(entry, trackNo));
   const alreadyRegistered = rejection?.error?.code === -18019901;
-  const registration = data.accepted.find((entry) => entry?.number === trackNo);
+  const registration = data.accepted.find((entry) => matchesNumber(entry, trackNo));
   const accepted = Boolean(registration) || alreadyRegistered;
   assert(accepted || rejection, '17TRACK 未返回该运单的注册结果，请稍后重试', 502);
   const registered =
@@ -522,8 +528,8 @@ async function autoRegisterNumber(number, options) {
         options,
       );
       evidence = scanResult(number, data, carrier);
-      code = data.rejected.find((e) => e?.number === number)?.error?.code;
-      if (data.accepted.some((e) => e?.number === number) || code === -18019909) {
+      code = data.rejected.find((e) => matchesNumber(e, number))?.error?.code;
+      if (data.accepted.some((e) => matchesNumber(e, number)) || code === -18019909) {
         await record.update(
           {
             ...scanChange(record, evidence, started),
@@ -563,21 +569,33 @@ export async function processTrackingRegistrations(options, stopping = () => fal
   if (config.environment.name !== 'production' || process.env.NODE_ENV !== 'production')
     return minute;
   const rows = await db.query(
-    `SELECT DISTINCT TRIM(p.trackingNumber) AS number
+    `SELECT TRIM(p.trackingNumber) AS number,
+      MIN(COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(c.autoRegistration, '$.retryAt')) AS UNSIGNED),
+                   UNIX_TIMESTAMP(p.trackingNumberEnteredAt) * 1000)) AS readyAt
     FROM purchases p LEFT JOIN tracking_carriers c ON c.trackingNumber = TRIM(p.trackingNumber)
     WHERE ${eligiblePurchase} AND TRIM(p.trackingNumber) REGEXP '^[A-Za-z0-9-]{5,50}$'
       AND (c.autoRegistration IS NULL OR (
         JSON_UNQUOTE(JSON_EXTRACT(c.autoRegistration, '$.status')) = 'retry' AND
         CAST(JSON_UNQUOTE(JSON_EXTRACT(c.autoRegistration, '$.retryAt')) AS UNSIGNED) <= :now))
-    ORDER BY number LIMIT ${batchSize}`,
+    GROUP BY TRIM(p.trackingNumber)
+    ORDER BY readyAt, number LIMIT ${batchSize}`,
     {
       replacements: { start: registrationStart, now: Date.now() },
       type: QueryTypes.SELECT,
     },
   );
+  // 供应商限流 3 请求/秒。后台查询与注册合计至多 1 请求/秒，给扫描和人工操作留出余量。
+  const transport = options?.transport || fetch;
+  const pacedOptions = {
+    ...options,
+    transport: async (...args) => {
+      await wait(1000);
+      return transport(...args);
+    },
+  };
   for (const { number } of rows) {
     if (stopping()) break;
-    const pause = await autoRegisterNumber(number, options);
+    const pause = await autoRegisterNumber(number, pacedOptions);
     if (pause) return pause;
   }
   return rows.length === batchSize ? 5000 : minute;
@@ -652,11 +670,8 @@ export async function listTrackingItems(query, user) {
       required: true,
       where: { ownerId: user.id },
     });
-  const filters = await applyCustomTrackingFilter(
-    { where, include },
-    query.needsCustom,
-    Date.now(),
-  );
+  const now = Date.now();
+  const filters = await applyTrackingFilters({ where, include }, query, now);
   const result = await OrderItem.findAndCountAll({
     attributes: ['id', 'shopName', 'walmartSku', 'productName', 'orderDate'],
     ...filters,
@@ -690,7 +705,7 @@ export async function listTrackingItems(query, user) {
         orderDate: item.orderDate,
         trackingNumber: item.purchase.trackingNumber,
         carrierName: carrierLabel(record, number),
-        logisticsStatus: trackingStatus(record),
+        logisticsStatus: trackingStatus(record, now),
         ...deliveryDisplay(
           record,
           item.purchase.purchaseShipDate,

@@ -65,6 +65,7 @@ before(async () => {
   item = await OrderItem.create({
     orderId: order.id,
     shopName: 'Unassigned Store',
+    platformOrderStatus: '已确认',
     purchaseChannelKey: '',
   });
   await Purchase.create({ itemId: item.id, trackingNumber: 'INTERNAL-123' });
@@ -480,6 +481,27 @@ test('需要定制在服务端筛选，列表计数、物流页、日期变更�
     assert.equal((await search('false')).data.total, 0);
     assert.equal((await search('true', ops)).data.total, 0);
     assert.equal((await search('invalid')).status, 400);
+    const byStatus = (status, extra = '', session = admin) =>
+      request(
+        path + '?q=' + number + '&pageSize=1&logisticsStatus=' + encodeURIComponent(status) + extra,
+        'GET',
+        null,
+        session,
+      );
+    assert.equal((await byStatus('在途中')).data.total, 1);
+    assert.equal((await byStatus('已送达')).data.total, 0);
+    assert.equal((await byStatus('待发货')).data.total, 0);
+    assert.equal((await byStatus('在途中', '&needsCustom=false')).data.total, 0);
+    assert.equal((await byStatus('在途中', '', ops)).data.total, 0);
+    assert.equal((await byStatus('invalid')).status, 400);
+    const record = await TrackingCarrier.findOne({ where: { trackingNumber: number } });
+    const prior = record.scan;
+    await record.update({ scan: { ...prior, lastEventAt: Date.now() - 72 * 3600000 } });
+    const stalled = await byStatus('物流异常', '&needsCustom=true');
+    assert.equal(stalled.data.total, 1);
+    assert.equal(stalled.data.rows[0].logisticsStatus, '物流异常');
+    assert.equal((await byStatus('在途中')).data.total, 0);
+    await record.update({ scan: prior });
   }
   await item.update({ orderDate: '2026-11-30' });
   assert.equal(
@@ -487,6 +509,90 @@ test('需要定制在服务端筛选，列表计数、物流页、日期变更�
       .total,
     1,
   );
+});
+
+test('订单列表和定制筛选均保留整页无内部单号的到期订单', async () => {
+  const admin = await login('admin');
+  await item.update({ platformShipDate: '2020-12-03' });
+  const [purchase] = await Purchase.findAll({ where: { itemId: item.id } });
+  await purchase.update({ trackingNumber: null });
+  const url = '/api/orders?q=TRACK-ORDER';
+  for (const flag of ['', '&needsCustom=true']) {
+    const result = await request(url + flag, 'GET', null, admin);
+    assert.equal(result.status, 200);
+    assert.equal(result.data.total, 1);
+    assert.equal(result.data.rows[0].logisticsStatus, null);
+    assert.deepEqual(result.data.rows[0].customTracking.reasons, ['尚未填写内部物流单号']);
+  }
+  assert.equal((await request(url + '&needsCustom=false', 'GET', null, admin)).data.total, 0);
+  await purchase.update({ trackingNumber: 'FILLED-001' });
+  assert.equal((await request(url + '&needsCustom=true', 'GET', null, admin)).data.total, 0);
+});
+
+test('WFS 异常单在订单、物流和导出的需要定制筛选中均被排除', async () => {
+  const { exportOrders } = await import('../src/services/order-export.js');
+  const admin = await login('admin');
+  const number = 'TBA543210';
+  await Purchase.update({ trackingNumber: number }, { where: { itemId: item.id } });
+  await TrackingCarrier.create({
+    trackingNumber: number,
+    scan: { state: 'checked', exception: true },
+  });
+  const previous = item.fulfillmentParty;
+  await item.update({ fulfillmentParty: 'WFSFulfilled' });
+  try {
+    for (const path of ['/api/orders', '/api/orders/tracking-items']) {
+      const url = path + '?q=' + number + '&needsCustom=';
+      const included = await request(url + 'false', 'GET', null, admin);
+      assert.equal(included.data.total, 1);
+      assert.equal(included.data.rows[0].logisticsStatus, '物流异常');
+      if (path === '/api/orders')
+        assert.deepEqual(included.data.rows[0].customTracking.reasons, []);
+      assert.equal((await request(url + 'true', 'GET', null, admin)).data.total, 0);
+    }
+    for (const purchaseTemplate of [false, true]) {
+      await assert.rejects(
+        exportOrders({ filters: { q: number, needsCustom: true } }, {}, purchaseTemplate),
+        /没有可导出的订单/,
+      );
+    }
+  } finally {
+    await item.update({ fulfillmentParty: previous ?? null });
+  }
+});
+
+test('平台订单从已确认变为已发货后，列表、物流和导出同步移除定制标记', async () => {
+  const { exportOrders } = await import('../src/services/order-export.js');
+  const admin = await login('admin');
+  const number = 'TBA5550001';
+  await Purchase.update({ trackingNumber: number }, { where: { itemId: item.id } });
+  const previous = item.platformOrderStatus;
+  try {
+    for (const platformOrderStatus of ['待确认', '已确认', '已发货']) {
+      await item.update({ platformOrderStatus });
+      const marked = platformOrderStatus === '已确认';
+      for (const path of ['/api/orders', '/api/orders/tracking-items']) {
+        const url = path + '?q=' + number + '&needsCustom=';
+        const matching = await request(url + marked, 'GET', null, admin);
+        assert.equal(matching.data.total, 1);
+        if (path === '/api/orders') {
+          assert.deepEqual(
+            matching.data.rows[0].customTracking.reasons,
+            marked ? ['TBA 单号'] : [],
+          );
+        }
+        assert.equal((await request(url + !marked, 'GET', null, admin)).data.total, 0);
+      }
+    }
+    for (const template of [false, true]) {
+      await assert.rejects(
+        exportOrders({ filters: { q: number, needsCustom: true } }, {}, template),
+        /没有可导出的订单/,
+      );
+    }
+  } finally {
+    await item.update({ platformOrderStatus: previous });
+  }
 });
 
 test('正式自动注册按当前内部单号录入时间补录、并发去重，换号重扫，测试站只读', async () => {
@@ -498,14 +604,20 @@ test('正式自动注册按当前内部单号录入时间补录、并发去重�
     prevEnvironment = config.environment.name;
   const old = '2026-11-29 23:59:59',
     monday = '2026-11-30 00:00:00';
+  const queriedAt = new Map();
   const seen = [],
     registered = [];
   const options = {
     transport: async (url, { body }) => {
       const [{ number, carrier }] = JSON.parse(body);
       const register = url.endsWith('/register');
-      if (register) registered.push(number);
-      else seen.push(number);
+      if (register) {
+        assert.ok(Date.now() - queriedAt.get(number) >= 950, '自动查询与注册应分秒发送');
+        registered.push(number);
+      } else {
+        queriedAt.set(number, Date.now());
+        seen.push(number);
+      }
       if (number === '009987654321') assert.equal(carrier, 100003);
       const exists = number === 'EXISTS-01';
       const code = register ? (number === 'NEEDS-CARRIER' ? -18019903 : 0) : exists ? 0 : -18019902;
@@ -513,8 +625,8 @@ test('正式自动注册按当前内部单号录入时间补录、并发去重�
         JSON.stringify({
           code: 0,
           data: {
-            accepted: code ? [] : [{ number, carrier: 100003 }],
-            rejected: code ? [{ number, error: { code } }] : [],
+            accepted: code ? [] : [{ number: number.toUpperCase(), carrier: 100003 }],
+            rejected: code ? [{ number: number.toUpperCase(), error: { code } }] : [],
           },
         }),
       );
@@ -564,21 +676,35 @@ test('正式自动注册按当前内部单号录入时间补录、并发去重�
     await processTrackingRegistrations();
     assert.deepEqual(seen, []);
     config.environment.name = 'production';
-    await Promise.all([
-      processTrackingRegistrations(),
-      processTrackingRegistrations(),
-    ]);
+    await Promise.all([processTrackingRegistrations(), processTrackingRegistrations()]);
     assert.deepEqual([...registered].sort(), ['009987654321', 'NEEDS-CARRIER']);
     assert.ok(seen.includes('EXISTS-01'));
     assert.ok(!seen.includes('STALE-01') && !seen.includes('HISTORIC'));
     await historic.reload();
-    await historic.update({ trackingNumber: 'FUTURE-01' });
+    await historic.update({ trackingNumber: 'future-01' });
     assert.ok(historic.trackingNumberEnteredAt);
     const entered = historic.trackingNumberEnteredAt.getTime();
     await historic.update({ followupNote: 'test' });
     assert.equal(historic.trackingNumberEnteredAt.getTime(), entered);
     await processTrackingRegistrations();
-    assert.deepEqual(registered.sort(), ['009987654321', 'FUTURE-01', 'NEEDS-CARRIER']);
+    assert.deepEqual(registered.sort(), ['009987654321', 'NEEDS-CARRIER', 'future-01']);
+    // 已到期重试的单号排在仍等待首查的旧任务之后，即便字母顺序更早。
+    await purchase('AAA-RETRY', monday);
+    await purchase('ZZZ-FIRST', monday);
+    await migrateTrackingRegistration();
+    await TrackingCarrier.create({
+      trackingNumber: 'AAA-RETRY',
+      autoRegistration: { status: 'retry', retryAt: Date.now() - 1 },
+    });
+    const attempts = [];
+    const delay = await processTrackingRegistrations({
+      transport: async (_url, { body }) => {
+        attempts.push(JSON.parse(body)[0].number);
+        return new Response('', { status: 429 });
+      },
+    });
+    assert.deepEqual(attempts, ['ZZZ-FIRST']);
+    assert.equal(delay, 300000);
   } finally {
     globalThis.fetch = originalFetch;
     config.environment.name = prevEnvironment;
