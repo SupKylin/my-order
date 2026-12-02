@@ -29,7 +29,7 @@ export async function applyTrackingFilters(filters, { needsCustom, logisticsStat
     assert([true, false, 'true', 'false'].includes(needsCustom), '需要定制筛选无效');
   if (filterStatus)
     assert(
-      ['待发货', '在途中', '已送达', '物流异常'].includes(logisticsStatus),
+      ['待注册', '待发货', '在途中', '已送达', '物流异常'].includes(logisticsStatus),
       '物流状态筛选无效',
     );
   const required = needsCustom === true || needsCustom === 'true';

@@ -508,9 +508,21 @@ test('后台扫描只查询，订单列表区分待注册、零轨迹与服务�
   await scanTrackingPage('', options);
   assert.deepEqual((await read()).reasons, []);
   assert.ok((await read()).pendingRegistration);
+  const pendingLists = ['/api/orders', '/api/orders/tracking-items'].map(
+    (path) => path + '?q=' + number + '&logisticsStatus=' + encodeURIComponent('待注册'),
+  );
+  for (const path of pendingLists) {
+    const result = await request(path, 'GET', null, admin);
+    assert.equal(result.status, 200);
+    assert.equal(result.data.total, 1);
+    assert.equal(result.data.rows[0].logisticsStatus, '待注册');
+  }
   code = -18019909;
   await scanTrackingPage('', options);
   assert.deepEqual((await read()).reasons, ['查不到物流轨迹']);
+  for (const path of pendingLists) {
+    assert.equal((await request(path, 'GET', null, admin)).data.total, 0);
+  }
   code = -18019908;
   await scanTrackingPage('', options);
   assert.deepEqual((await read()).reasons, ['查不到物流轨迹']);

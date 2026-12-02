@@ -1,6 +1,6 @@
 <script setup>
 const model = defineModel();
-const statuses = ['待发货', '在途中', '已送达', '物流异常'];
+const statuses = ['待注册', '待发货', '在途中', '已送达', '物流异常'];
 </script>
 
 <template>
