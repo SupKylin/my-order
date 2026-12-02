@@ -7,6 +7,7 @@ import { migratePurchaseConfirmation } from './migrations/purchase-confirmation.
 import { migrateProcurementFields } from './migrations/procurement-fields.js';
 import { migrateProcurementState } from './migrations/procurement-state.js';
 import { migratePurchaseAssignment } from './migrations/purchase-assignment.js';
+import { migratePurchaseStarted } from './migrations/purchase-started.js';
 import { migratePurchaseQuantity } from './migrations/purchase-quantity.js';
 import { migratePurchaseCost } from './migrations/purchase-cost.js';
 import { migrateProfit } from './migrations/profit.js';
@@ -99,6 +100,7 @@ export async function migrateOrderFields() {
   await migratePurchaseCost('purchases');
   await migratePurchaseQuantity();
   await migratePurchaseAssignment();
+  await migratePurchaseStarted();
   await migrateProcurementState();
   await migrateProcurementFields();
   const query = db.getQueryInterface();

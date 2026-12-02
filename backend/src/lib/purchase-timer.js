@@ -1,9 +1,7 @@
 // MySQL 5.7 的正则按字节匹配；中文选项必须用分组，不能放进字符集合。
 const statusPadding = '([[:space:]]|（|）|[(]|[)])*';
-export const PURCHASE_SUCCESS_PATTERN =
-  `^采购成功${statusPadding}((未|已)出跟踪号|已发货无单号)${statusPadding}$`;
-export const PURCHASE_TRACKING_PATTERN =
-  `^采购成功${statusPadding}(未|已)出跟踪号${statusPadding}$`;
+export const PURCHASE_SUCCESS_PATTERN = `^采购成功${statusPadding}((未|已)出跟踪号|已发货无单号)${statusPadding}$`;
+export const PURCHASE_TRACKING_PATTERN = `^采购成功${statusPadding}(未|已)出跟踪号${statusPadding}$`;
 export const PURCHASE_UNTRACKED_PATTERN = `^采购成功${statusPadding}未出跟踪号${statusPadding}$`;
 const normalizePurchaseStatus = (status) => String(status || '').replace(/[\s（）()]/g, '');
 export const isPurchaseSuccess = (status) =>
@@ -25,5 +23,12 @@ export function purchaseTimerPatch(previous, patch, { now = new Date() } = {}) {
       ? previous?.purchaseConfirmedAt || null
       : null;
   if (isPurchaseSuccess(status) && !isPurchaseSuccess(previous?.purchaseStatus)) confirmedAt = now;
-  return { ...patch, purchaseConfirmedAt: confirmedAt };
+  const purchasing = String(status || '').trim() === '采购中';
+  const wasPurchasing = String(previous?.purchaseStatus || '').trim() === '采购中';
+  const purchaseStartedAt = purchasing
+    ? wasPurchasing
+      ? previous?.purchaseStartedAt || null
+      : now
+    : null;
+  return { ...patch, purchaseConfirmedAt: confirmedAt, purchaseStartedAt };
 }

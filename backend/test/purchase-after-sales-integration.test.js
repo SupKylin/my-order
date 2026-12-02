@@ -27,6 +27,7 @@ import {
   getPurchaseAfterSale as detail,
   changePurchaseAfterSaleStatus as status,
   markSupplierFeedback,
+  markPurchaseReplied,
   savePurchaseRefundAmount as saveRefund,
 } from '../src/services/purchase-after-sales.js';
 import { migratePurchaseAfterSales } from '../src/migrations/purchase-after-sales.js';
@@ -92,6 +93,10 @@ before(async () => {
     'supplierFeedbackBy',
     'supplierFeedbackName',
     'purchaseRefundAmount',
+    'processingStartedAt',
+    'purchaseRepliedAt',
+    'purchaseRepliedBy',
+    'purchaseRepliedName',
   ])
     await db.getQueryInterface().removeColumn('purchase_after_sales', key);
   // 模拟已有旧通知表，增量升级应补列，重复执行安全。
@@ -275,12 +280,19 @@ test('结束时保护并发新消息，结束不可回复；有权限运营可�
   assert(data.completedAt);
   assert.equal(data.records.at(-1).kind, 'completed');
   assert.equal((await list({ status: 'completed' }, users.operator)).total, 1);
+  const beforeReopen = Date.now();
   await status(ticketId, { status: 'open', version: data.version }, users.operator);
   data = await detail(ticketId, {}, users.operator);
+  const reopenedAt = +new Date(data.processingStartedAt);
+  assert(reopenedAt >= beforeReopen && reopenedAt <= Date.now());
   assert.equal(data.completedAt, null);
   assert.equal((await getItem(items.a.id, users.admin)).afterSales, '是');
   assert.equal(data.records.at(-1).kind, 'reopened');
   await reply(ticketId, message('重新沟通'), users.operator);
+  assert.equal(
+    +new Date((await detail(ticketId, {}, users.operator)).processingStartedAt),
+    reopenedAt,
+  );
   assert.equal((await detail(ticketId, {}, users.buyer)).records.length, 7);
 });
 test('记录按ID时间序分页，读取不写审计；账号改名不改变历史发送人，归属变更及时限制访问', async () => {
@@ -1160,4 +1172,132 @@ test('历史已完毕工单不回填金额或改状态，重开后空值不能�
   );
   d = await saveRefund(ticket.id, { purchaseRefundAmount: '0', version: d.version }, users.buyer);
   await status(ticket.id, { status: 'completed', version: d.version }, users.operator);
+});
+
+test('采购已回复：默认否、权限/CSRF、并发幂等、不推送通知、聊天及重开不重置', async () => {
+  const { AfterSaleNotification } = await import('../src/models.js');
+  const { item, ticket } = await refundFixture('REPLIED-FLOW');
+  assert.equal((await detail(ticket.id, {}, users.operator)).purchaseReplied, false);
+  await reply(ticket.id, message('采购普通聊天不自动标记'), users.buyer);
+  assert.equal((await detail(ticket.id, {}, users.operator)).purchaseReplied, false);
+  const beforeItem = (await item.reload()).toJSON();
+  const notificationCount = await AfterSaleNotification.count();
+  const recordCount = await Record.count({ where: { ticketId: ticket.id } });
+  for (const user of [users.operator, users.other])
+    await rejects(() => markPurchaseReplied(ticket.id, user), 403);
+  const url = `${base}/purchase-after-sales/${ticket.id}/purchase-replied`;
+  assert.equal(
+    (await fetch(url, { method: 'POST', headers: sessions.operator, body: '{}' })).status,
+    403,
+  );
+  const headers = { ...sessions.buyer };
+  delete headers['X-CSRF-Token'];
+  assert.equal((await fetch(url, { method: 'POST', headers, body: '{}' })).status, 403);
+  await Promise.all([
+    markPurchaseReplied(ticket.id, users.buyer),
+    markPurchaseReplied(ticket.id, users.buyer),
+  ]);
+  let data = await detail(ticket.id, {}, users.operator);
+  assert.equal(data.purchaseReplied, true);
+  assert.equal(data.purchaseRepliedBy, users.buyer.id);
+  assert.equal(data.purchaseRepliedName, users.buyer.displayName);
+  const firstTime = +new Date(data.purchaseRepliedAt);
+  const firstVersion = data.version;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: sessions.admin,
+    body: JSON.stringify({ purchaseReplied: false }),
+  });
+  assert.equal(res.status, 200);
+  const again = await res.json();
+  assert.equal(+new Date(again.purchaseRepliedAt), firstTime);
+  assert.equal(again.purchaseRepliedBy, users.buyer.id);
+  assert.equal(again.version, firstVersion);
+  assert.equal(
+    await AuditLog.count({
+      where: {
+        action: 'purchase_after_sale',
+        entityId: String(ticket.id),
+        'details.kind': 'purchase_replied',
+      },
+    }),
+    1,
+  );
+  assert.equal(await AfterSaleNotification.count(), notificationCount);
+  assert.equal(await Record.count({ where: { ticketId: ticket.id } }), recordCount);
+  assert.deepEqual((await item.reload()).toJSON(), beforeItem);
+  assert.equal(data.supplierFeedback, false);
+  await reply(ticket.id, message('运营新消息保留标记'), users.operator);
+  data = await detail(ticket.id, {}, users.admin);
+  data = await saveRefund(
+    ticket.id,
+    { purchaseRefundAmount: '0', version: data.version },
+    users.buyer,
+  );
+  await status(ticket.id, { status: 'completed', version: data.version }, users.buyer);
+  data = await detail(ticket.id, {}, users.admin);
+  await status(ticket.id, { status: 'open', version: data.version }, users.operator);
+  data = await detail(ticket.id, {}, users.operator);
+  assert.equal(+new Date(data.purchaseRepliedAt), firstTime);
+});
+
+test('已回复支持主管，关闭订单/WFS只读，审计失败整笔回滚', async () => {
+  const supervisor = await User.create({
+    username: 'reply-supervisor',
+    displayName: '主管',
+    role: 'supervisor',
+    passwordHash: users.admin.passwordHash,
+  });
+  const { item, ticket } = await refundFixture('REPLIED-PERMISSIONS');
+  await item.update({ isManuallyClosed: true });
+  assert.equal((await detail(ticket.id, {}, users.admin)).item.manualEditable, false);
+  await rejects(() => markPurchaseReplied(ticket.id, supervisor), 409);
+  await item.update({ isManuallyClosed: false, fulfillmentParty: 'WFSFulfilled' });
+  assert.equal((await detail(ticket.id, {}, users.admin)).item.manualEditable, false);
+  await rejects(() => markPurchaseReplied(ticket.id, users.admin), 403);
+  await item.update({ fulfillmentParty: 'SellerFulfilled' });
+  const oldCreate = AuditLog.create;
+  try {
+    AuditLog.create = async () => {
+      throw new Error('audit-test-failure');
+    };
+    await assert.rejects(() => markPurchaseReplied(ticket.id, supervisor), /audit-test-failure/);
+  } finally {
+    AuditLog.create = oldCreate;
+  }
+  assert.equal((await detail(ticket.id, {}, users.admin)).purchaseReplied, false);
+  const result = await markPurchaseReplied(ticket.id, supervisor);
+  assert.equal(result.purchaseRepliedBy, supervisor.id);
+  assert.equal(
+    (await list({ q: 'REPLIED-PERMISSIONS' }, users.admin)).rows[0].purchaseReplied,
+    true,
+  );
+});
+
+test('采购回复筛选跨分页，处理中/未反馈跟随，权限及其他筛选仍取交集', async () => {
+  const fixtures = [];
+  for (let i = 0; i < 23; i++) fixtures.push(await refundFixture(`REPLIED-FILTER-${i}`));
+  for (const fixture of fixtures.slice(0, 22))
+    await markPurchaseReplied(fixture.ticket.id, users.buyer);
+  await markSupplierFeedback(fixtures[1].ticket.id, users.admin);
+  await Ticket.update({ status: 'completed' }, { where: { id: fixtures[1].ticket.id } });
+  const query = { q: 'REPLIED-FILTER', purchaseReplied: 'yes', pageSize: 20 };
+  const result = await list(query, users.operator);
+  assert.equal(result.total, 22);
+  assert.equal(result.rows.length, 20);
+  assert.equal(result.openCount, 21);
+  assert.equal(result.unfeedbackCount, 21);
+  const completed = await list(
+    { ...query, status: 'completed', supplierFeedback: 'yes' },
+    users.operator,
+  );
+  assert.equal(completed.total, 1);
+  assert.equal(completed.openCount, 0);
+  assert.equal(completed.unfeedbackCount, 21);
+  const no = await list({ ...query, purchaseReplied: 'no' }, users.operator);
+  assert.equal(no.total, 1);
+  assert.equal(no.openCount, 1);
+  assert.equal(no.unfeedbackCount, 1);
+  assert.equal((await list(query, users.other)).total, 0);
+  await rejects(() => list({ purchaseReplied: 'invalid' }, users.admin), 400);
 });

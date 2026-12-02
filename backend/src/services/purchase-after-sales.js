@@ -82,7 +82,12 @@ function summary(ticket) {
     supplierFeedbackAt: value.supplierFeedbackAt,
     supplierFeedbackBy: value.supplierFeedbackBy,
     supplierFeedbackName: value.supplierFeedbackName,
+    purchaseReplied: Boolean(value.purchaseRepliedAt),
+    purchaseRepliedAt: value.purchaseRepliedAt,
+    purchaseRepliedBy: value.purchaseRepliedBy,
+    purchaseRepliedName: value.purchaseRepliedName,
     createdAt: value.createdAt,
+    processingStartedAt: value.processingStartedAt || value.createdAt,
     lastActivityAt: value.lastActivityAt,
     completedAt: value.completedAt,
     purchaseRefundAmount: value.purchaseRefundAmount ?? null,
@@ -96,7 +101,7 @@ function summary(ticket) {
       productName: item.productName,
       productImage: item.productImage,
       storeIsThirdParty: Boolean(item.store?.isThirdParty),
-      manualEditable: !isWfsOrder(item),
+      manualEditable: !isWfsOrder(item) && !item.isManuallyClosed,
       purchaseChannel: storedChannels(item.purchase?.purchaseChannel) || [],
       purchaseStatus: item.purchase?.purchaseStatus || null,
       purchaseCost:
@@ -108,6 +113,7 @@ const itemFields = [
   'id',
   'version',
   'isLoss',
+  'isManuallyClosed',
   'shopName',
   'walmartSku',
   'productName',
@@ -314,6 +320,10 @@ export async function listPurchaseAfterSales(query, user) {
       include: itemInclude,
     },
   ];
+  if (query.purchaseReplied != null && query.purchaseReplied !== '') {
+    assert(['yes', 'no'].includes(query.purchaseReplied), '采购是否已回复筛选无效');
+    where.purchaseRepliedAt = query.purchaseReplied === 'yes' ? { [Op.ne]: null } : null;
+  }
   // 未反馈跨分页，独立于工单状态和反馈筛选，其他条件及权限保持一致。
   const unfeedbackWhere = { ...where, supplierFeedbackAt: null };
   delete unfeedbackWhere.status;
@@ -406,6 +416,7 @@ export async function changePurchaseAfterSaleStatus(id, input, user) {
       {
         status: input.status,
         completedAt: input.status === 'completed' ? now : null,
+        ...(input.status === 'open' ? { processingStartedAt: now } : {}),
         lastActivityAt: now,
         version: ticket.version + 1,
       },
@@ -481,18 +492,26 @@ export async function savePurchaseRefundAmount(id, input, user) {
 }
 
 export async function markSupplierFeedback(id, user) {
+  return markProcurementFlag(id, user, 'supplierFeedback', 'supplier_feedback', '标记已反馈供应商');
+}
+
+export async function markPurchaseReplied(id, user) {
+  return markProcurementFlag(id, user, 'purchaseReplied', 'purchase_replied', '标记采购已回复');
+}
+
+async function markProcurementFlag(id, user, field, kind, content) {
   requirePermission(user, 'procurement');
   return db.transaction(async (transaction) => {
     const { ticket, item } = await findTicket(id, user, transaction, true);
     assertOrderEditable(item);
     // 单向标记，重复提交保留首次操作人和时间，不重复记录日志。
-    if (!ticket.supplierFeedbackAt) {
+    if (!ticket[`${field}At`]) {
       const now = new Date();
       await ticket.update(
         {
-          supplierFeedbackAt: now,
-          supplierFeedbackBy: user.id,
-          supplierFeedbackName: user.displayName,
+          [`${field}At`]: now,
+          [`${field}By`]: user.id,
+          [`${field}Name`]: user.displayName,
           lastActivityAt: now,
           version: ticket.version + 1,
         },
@@ -506,11 +525,11 @@ export async function markSupplierFeedback(id, user) {
           details: {
             resource: 'purchase-after-sales',
             itemId: item.id,
-            kind: 'supplier_feedback',
-            content: '标记已反馈供应商',
-            supplierFeedback: true,
+            kind,
+            content,
+            [field]: true,
             actorName: user.displayName,
-            supplierFeedbackAt: now,
+            [`${field}At`]: now,
           },
         },
         { transaction },
@@ -518,10 +537,12 @@ export async function markSupplierFeedback(id, user) {
     }
     return {
       id: ticket.id,
-      supplierFeedback: true,
-      supplierFeedbackAt: ticket.supplierFeedbackAt,
-      supplierFeedbackBy: ticket.supplierFeedbackBy,
-      supplierFeedbackName: ticket.supplierFeedbackName,
+      [field]: true,
+      [`${field}At`]: ticket[`${field}At`],
+      [`${field}By`]: ticket[`${field}By`],
+      [`${field}Name`]: ticket[`${field}Name`],
+      version: ticket.version,
+      lastActivityAt: ticket.lastActivityAt,
     };
   });
 }

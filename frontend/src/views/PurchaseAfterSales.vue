@@ -7,12 +7,14 @@ import { useAuth } from '../stores/auth';
 import { useMeta } from '../stores/meta';
 import { fmtDate, money } from '../utils/format';
 import AfterSaleDrawer from '../components/orders/AfterSaleDrawer.vue';
+import AfterSaleWait from '../components/orders/AfterSaleWait.vue';
 import StoreOwnerSelect from '../components/home/StoreOwnerSelect.vue';
 import { canManageProcurement } from '../utils/permissions';
 import BusinessDatePicker from '../components/BusinessDatePicker.vue';
 import LossMarkDialog from '../components/orders/LossMarkDialog.vue';
 import { canEditOrder } from '../utils/orderWritePolicy';
 
+const waitingNow = ref(Date.now());
 const route = useRoute(),
   router = useRouter(),
   auth = useAuth(),
@@ -21,6 +23,7 @@ const draft = reactive({
   q: '',
   status: '',
   supplierFeedback: '',
+  purchaseReplied: '',
   shopNames: [],
   dates: [],
   ownerId: null,
@@ -65,19 +68,19 @@ let applied = {},
   listVersion = 0;
 const canFeedback = computed(() => canManageProcurement(auth.user?.role));
 const feedbackBusy = reactive(new Set());
-async function markFeedback(row) {
+async function markFeedback(row, replied = false) {
   if (
     !canFeedback.value ||
-    row.supplierFeedback ||
+    row[replied ? 'purchaseReplied' : 'supplierFeedback'] ||
     !row.item.manualEditable ||
     feedbackBusy.has(row.id)
   )
     return;
   feedbackBusy.add(row.id);
   try {
-    const result = await afterSalesApi.feedback(row.id);
+    const result = await afterSalesApi[replied ? 'purchaseReplied' : 'feedback'](row.id);
     Object.assign(row, result);
-    ElMessage.success('已标记反馈供应商');
+    ElMessage.success(replied ? '已标记采购已回复' : '已标记反馈供应商');
     await loadList();
     await drawer.value?.refresh(row.id);
   } catch {
@@ -99,6 +102,7 @@ async function loadList() {
     if (version === listVersion) {
       const selectedBefore = [...selected.value];
       rows.value = data.rows;
+      waitingNow.value = Date.now();
       total.value = data.total;
       openCount.value = data.openCount ?? null;
       unfeedbackCount.value = data.unfeedbackCount ?? null;
@@ -132,6 +136,7 @@ function search() {
     q: draft.q.trim(),
     status: draft.status,
     supplierFeedback: draft.supplierFeedback,
+    purchaseReplied: draft.purchaseReplied,
     shopNames: [...draft.shopNames],
     purchaseChannel: [...draft.purchaseChannel],
     purchaseStatus: [...draft.purchaseStatus],
@@ -147,6 +152,7 @@ function reset() {
     q: '',
     status: '',
     supplierFeedback: '',
+    purchaseReplied: '',
     shopNames: [],
     dates: [],
     ownerId: null,
@@ -196,7 +202,7 @@ onBeforeUnmount(() => {
           type="warning"
           size="small"
           class="open-count"
-          title="按已查询的店铺、创建日期、所属账号、关键词、采购渠道、采购状态和反馈筛选统计全部处理中工单，不受售后状态筛选和分页影响"
+          title="按已查询的店铺、创建日期、所属账号、关键词、采购渠道、采购状态、反馈和采购回复筛选统计全部处理中工单，不受售后状态筛选和分页影响"
           >处理中 {{ openCount ?? '—' }} 条</el-tag
         >
         <el-tag
@@ -308,6 +314,16 @@ onBeforeUnmount(() => {
         <el-option label="是" value="yes" />
         <el-option label="否" value="no" />
       </el-select>
+      <el-select
+        v-model="draft.purchaseReplied"
+        clearable
+        placeholder="采购是否已回复"
+        aria-label="采购是否已回复筛选"
+      >
+        <el-option label="全部" value="" />
+        <el-option label="是" value="yes" />
+        <el-option label="否" value="no" />
+      </el-select>
       <el-button type="primary" plain :loading="loading" @click="search">查询</el-button
       ><el-button :disabled="loading" @click="reset">重置</el-button>
     </div>
@@ -359,13 +375,13 @@ onBeforeUnmount(() => {
         <el-table-column label="采购成本（USD）" min-width="150" align="right">
           <template #default="{ row }">{{ money(row.item.purchaseCost) }}</template>
         </el-table-column>
-        <el-table-column label="售后状态" width="120"
+        <el-table-column label="售后状态" width="160"
           ><template #default="{ row }"
             ><el-tag :type="row.status === 'open' ? 'warning' : 'success'">{{
               row.status === 'open' ? '处理中' : '售后完毕'
-            }}</el-tag></template
-          ></el-table-column
-        >
+            }}</el-tag
+            ><AfterSaleWait :ticket="row" :now="waitingNow" /></template
+        ></el-table-column>
         <el-table-column label="采购退款金额" min-width="150" align="right">
           <template #default="{ row }">{{ row.purchaseRefundAmount ?? '未填写' }}</template>
         </el-table-column>
@@ -381,6 +397,20 @@ onBeforeUnmount(() => {
               "
               >{{ row.supplierFeedback ? '是' : '否' }}</el-tag
             >
+          </template>
+        </el-table-column>
+        <el-table-column label="采购是否已回复" min-width="160">
+          <template #default="{ row }">
+            <el-tag
+              :type="row.purchaseReplied ? 'success' : 'info'"
+              :title="
+                row.purchaseReplied
+                  ? `${row.purchaseRepliedName || ''} · ${fmtDate(row.purchaseRepliedAt, true)}（北京时间）`
+                  : ''
+              "
+            >
+              {{ row.purchaseReplied ? '是' : '否' }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="创建时间（北京）" width="185"
@@ -410,9 +440,18 @@ onBeforeUnmount(() => {
                 link
                 type="primary"
                 :loading="feedbackBusy.has(row.id)"
-                :disabled="row.supplierFeedback"
+                :disabled="row.supplierFeedback || feedbackBusy.has(row.id)"
                 @click="markFeedback(row)"
                 >已反馈</el-button
+              >
+              <el-button
+                v-if="canFeedback && row.item.manualEditable"
+                link
+                type="primary"
+                :loading="feedbackBusy.has(row.id)"
+                :disabled="row.purchaseReplied || feedbackBusy.has(row.id)"
+                @click="markFeedback(row, true)"
+                >已回复</el-button
               >
             </div>
           </template>

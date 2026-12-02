@@ -6,6 +6,7 @@ import { fmtDate, fmtBeijingDate, money } from '../../utils/format';
 import { CHINA_UTC_OFFSET } from '../../utils/businessTime';
 import { shippingRemainingHours, shippingWarningLabels } from '../../utils/shippingWarning';
 import { purchaseWarning, confirmationTime } from '../../utils/purchaseWarning';
+import { purchasingWait } from '../../utils/waitingTime';
 import { imageValues as parseImageValues } from '../../utils/image-values';
 import AfterSaleLink from './AfterSaleLink.vue';
 import ChannelChangeLink from './ChannelChangeLink.vue';
@@ -24,6 +25,11 @@ const customReasons = computed(() => {
     : review.reasons;
 });
 const trackingWarning = computed(() => purchaseWarning(props.row, props.warningNow));
+const purchaseWaiting = computed(() => {
+  // 仅随订单数据/版本变化重新计算，不依赖发货预警的实时钟。
+  void props.row.version;
+  return purchasingWait(props.row);
+});
 const showCancellationIntent = computed(
   () => props.row.platformOrderStatus === '已确认' && props.row.walmart?.intentToCancel === true,
 );
@@ -182,7 +188,9 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
     >
   </template>
   <div v-else-if="field.key === 'purchaseStatus'" class="purchase-status-cell">
-    <el-tag :type="purchaseTag" effect="light" round>{{ value || '待填写' }}</el-tag>
+    <el-tag :type="purchaseTag" effect="light" round>{{
+      purchaseWaiting || value || '待填写'
+    }}</el-tag>
     <span
       v-if="trackingWarning"
       class="purchase-wait-badge"

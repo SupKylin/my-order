@@ -7,6 +7,7 @@ import {
   replyPurchaseAfterSale,
   changePurchaseAfterSaleStatus,
   markSupplierFeedback,
+  markPurchaseReplied,
   savePurchaseRefundAmount,
 } from '../services/purchase-after-sales.js';
 
@@ -28,6 +29,9 @@ export function createPurchaseAfterSalesRouter() {
   );
   router.post('/:id/supplier-feedback', async (req, res) =>
     res.json(await markSupplierFeedback(req.params.id, req.user)),
+  );
+  router.post('/:id/purchase-replied', async (req, res) =>
+    res.json(await markPurchaseReplied(req.params.id, req.user)),
   );
   router.put('/:id/refund-amount', async (req, res) =>
     res.json(await savePurchaseRefundAmount(req.params.id, req.body, req.user)),

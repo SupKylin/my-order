@@ -8,6 +8,8 @@ import { useMeta } from '../../stores/meta';
 import { fmtDate, fmtBeijingDate, money } from '../../utils/format';
 import { canManageProcurement } from '../../utils/permissions';
 import AfterSaleComposer from './AfterSaleComposer.vue';
+import AfterSaleWait from './AfterSaleWait.vue';
+const waitingNow = ref(Date.now());
 const props = defineProps({ ticketId: [String, Number], showMenu: Boolean });
 const emit = defineEmits(['close', 'changed', 'loaded']);
 const router = useRouter(),
@@ -58,6 +60,7 @@ async function saveRefund() {
     });
     if (detail.value?.id === ticket.id) {
       Object.assign(detail.value, result);
+      waitingNow.value = Date.now();
       resetRefundDraft();
     }
     ElMessage.success('采购退款金额已保存');
@@ -95,6 +98,7 @@ async function loadDetail(id) {
     )
       return;
     detail.value = data;
+    waitingNow.value = Date.now();
     emit('loaded', data);
     if (!refundDirty.value) resetRefundDraft();
     else if ((data.purchaseRefundAmount ?? '') === refundOriginal.value)
@@ -140,12 +144,12 @@ async function sent() {
     emit('changed');
   }
 }
-async function markFeedback() {
+async function markFeedback(replied = false) {
   const ticket = detail.value;
   if (
     !ticket ||
     !canFeedback.value ||
-    ticket.supplierFeedback ||
+    ticket[replied ? 'purchaseReplied' : 'supplierFeedback'] ||
     !ticket.item.manualEditable ||
     feedbackBusy.value ||
     statusBusy.value ||
@@ -156,9 +160,9 @@ async function markFeedback() {
     return;
   feedbackBusy.value = true;
   try {
-    const result = await afterSalesApi.feedback(ticket.id);
+    const result = await afterSalesApi[replied ? 'purchaseReplied' : 'feedback'](ticket.id);
     if (detail.value?.id === ticket.id) Object.assign(detail.value, result);
-    ElMessage.success('已标记反馈供应商');
+    ElMessage.success(replied ? '已标记采购已回复' : '已标记反馈供应商');
     emit('changed');
     await loadDetail(ticket.id);
   } catch (error) {
@@ -259,6 +263,18 @@ onBeforeUnmount(() => {
               <dt>采购成本（USD）</dt>
               <dd>{{ money(detail.item.purchaseCost) }}</dd>
             </div>
+            <div>
+              <dt>采购是否已回复</dt>
+              <dd
+                :title="
+                  detail.purchaseReplied
+                    ? `${detail.purchaseRepliedName || ''} · ${fmtDate(detail.purchaseRepliedAt, true)}（北京时间）`
+                    : ''
+                "
+              >
+                {{ detail.purchaseReplied ? '是' : '否' }}
+              </dd>
+            </div>
           </dl>
           <div class="ticket-refund">
             <label for="purchase-refund-amount">采购退款金额</label>
@@ -305,17 +321,39 @@ onBeforeUnmount(() => {
             <el-tag :type="detail.status === 'open' ? 'warning' : 'success'">{{
               detail.status === 'open' ? '处理中' : '售后完毕'
             }}</el-tag
-            ><el-button
+            ><AfterSaleWait :ticket="detail" :now="waitingNow" /><el-button
               v-if="canFeedback && detail.item.manualEditable"
               type="primary"
               plain
               :loading="feedbackBusy"
               :disabled="
-                detail.supplierFeedback || composerBusy || statusBusy || refundBusy || detailLoading
+                detail.supplierFeedback ||
+                composerBusy ||
+                statusBusy ||
+                refundBusy ||
+                detailLoading ||
+                feedbackBusy
               "
-              @click="markFeedback"
+              @click="markFeedback()"
               >已反馈</el-button
-            ><el-button
+            >
+            <el-button
+              v-if="canFeedback && detail.item.manualEditable"
+              type="primary"
+              plain
+              :loading="feedbackBusy"
+              :disabled="
+                detail.purchaseReplied ||
+                composerBusy ||
+                statusBusy ||
+                refundBusy ||
+                detailLoading ||
+                feedbackBusy
+              "
+              @click="markFeedback(true)"
+              >已回复</el-button
+            >
+            <el-button
               :disabled="composerBusy || statusBusy || refundBusy || feedbackBusy"
               @click="loadDetail(detail.id)"
               >刷新记录</el-button
