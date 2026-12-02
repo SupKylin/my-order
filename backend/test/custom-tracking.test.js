@@ -201,3 +201,19 @@ test('连续 72 小时按最后轨迹的绝对时间判断，新轨迹解除停�
   }
   assert.equal(trackingStatus({ scan: make([]) }, at), '待发货');
 });
+
+test('WFS 履约跳过直接定制标记和到期提醒，仍提供待注册提示', () => {
+  for (const fulfillmentParty of ['WFSFulfilled', ' wfs ']) {
+    const order = { ...row, fulfillmentParty, trackingNumber: 'TBA123456' };
+    assert.deepEqual(review({ state: 'unregistered' }, order), {
+      reasons: [],
+      upcoming: null,
+      pendingRegistration: true,
+    });
+    for (const now of [boundary - 1, boundary]) {
+      const result = review(null, { ...order, trackingNumber: null }, now);
+      assert.deepEqual(result.reasons, []);
+      assert.equal(result.upcoming, null);
+    }
+  }
+});

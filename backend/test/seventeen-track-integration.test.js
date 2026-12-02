@@ -528,6 +528,38 @@ test('订单列表和定制筛选均保留整页无内部单号的到期订单',
   assert.equal((await request(url + '&needsCustom=true', 'GET', null, admin)).data.total, 0);
 });
 
+test('WFS 异常单在订单、物流和导出的需要定制筛选中均被排除', async () => {
+  const { exportOrders } = await import('../src/services/order-export.js');
+  const admin = await login('admin');
+  const number = 'TBA543210';
+  await Purchase.update({ trackingNumber: number }, { where: { itemId: item.id } });
+  await TrackingCarrier.create({
+    trackingNumber: number,
+    scan: { state: 'checked', exception: true },
+  });
+  const previous = item.fulfillmentParty;
+  await item.update({ fulfillmentParty: 'WFSFulfilled' });
+  try {
+    for (const path of ['/api/orders', '/api/orders/tracking-items']) {
+      const url = path + '?q=' + number + '&needsCustom=';
+      const included = await request(url + 'false', 'GET', null, admin);
+      assert.equal(included.data.total, 1);
+      assert.equal(included.data.rows[0].logisticsStatus, '物流异常');
+      if (path === '/api/orders')
+        assert.deepEqual(included.data.rows[0].customTracking.reasons, []);
+      assert.equal((await request(url + 'true', 'GET', null, admin)).data.total, 0);
+    }
+    for (const purchaseTemplate of [false, true]) {
+      await assert.rejects(
+        exportOrders({ filters: { q: number, needsCustom: true } }, {}, purchaseTemplate),
+        /没有可导出的订单/,
+      );
+    }
+  } finally {
+    await item.update({ fulfillmentParty: previous ?? null });
+  }
+});
+
 test('正式自动注册按当前内部单号录入时间补录、并发去重，换号重扫，测试站只读', async () => {
   const { processTrackingRegistrations } = await import('../src/services/seventeen-track.js');
   const { migrateTrackingRegistration } =

@@ -1,3 +1,4 @@
+import { isWfsOrder } from './order-write-policy.js';
 import { eventInstant, nodeTime, pickupTime, signature } from './tracking-delivery.js';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
@@ -223,10 +224,12 @@ export function trackingStatus(record, now = Date.now()) {
 
 export function customTrackingReview(row, record, now = Date.now()) {
   const number = String(row.trackingNumber || '').trim();
+  const scan = number ? record?.scan : null;
+  const pendingRegistration = scan?.state === 'unregistered';
+  if (isWfsOrder(row)) return { reasons: [], upcoming: null, pendingRegistration };
   const due =
     Date.parse(String(row.platformShipDate || '').slice(0, 10) + 'T00:00:00-08:00') - 3 * 86400000;
   if (!number && !Number.isFinite(due)) return null;
-  const scan = number ? record?.scan : null;
   const reasons = [];
   if (/^TBA[0-9A-Z]+$/i.test(number)) reasons.push('TBA 单号');
   const shipDay = scan?.shipDay || record?.delivery?.pickup?.slice(0, 10);
@@ -251,6 +254,6 @@ export function customTrackingReview(row, record, now = Date.now()) {
   return {
     reasons,
     upcoming: timedReason && now < due ? { reason: timedReason, at: due } : null,
-    pendingRegistration: scan?.state === 'unregistered',
+    pendingRegistration,
   };
 }
