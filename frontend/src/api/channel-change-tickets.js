@@ -14,8 +14,12 @@ export const channelChangesApi = {
         ),
       },
     }),
-  export: (filters, exportId) =>
-    api.post(`${base}/export`, { filters, exportId }, { responseType: 'blob', timeout: 0 }),
+  export: (filters, exportId, exportFields) =>
+    api.post(
+      `${base}/export`,
+      { filters, exportId, exportFields },
+      { responseType: 'blob', timeout: 0 },
+    ),
   batchApply: (body) => api.post(`${base}/batch-apply`, body, { timeout: 0 }),
   batchClose: (body) => api.post(`${base}/batch-close`, body, { timeout: 0 }),
   options: () => api.get(`${base}/options`),

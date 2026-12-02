@@ -853,6 +853,80 @@ test('导出复用订单完整字段且同商品去重，连续两次变更保�
   assert.equal(normal.getWorksheet('渠道变更历史').rowCount, 3);
 });
 
+test('工单导出按所选字段排序，保留历史，拒绝空选并沿用筛选及权限', async () => {
+  const { item } = await fixture('selected-export');
+  await item.update({ productImage: 'https://i5.walmartimages.com/selected-export.png' });
+  const ticket = await create(input(item), users.operator);
+  await apply(ticket.id, { version: await currentVersion(ticket.id) }, users.buyer);
+  const exportFields = ['walmartSku', 'orderNumber'];
+  const response = await fetch(base + '/channel-change-tickets/export', {
+    method: 'POST',
+    headers: sessions.operator,
+    body: JSON.stringify({
+      filters: { q: 'selected-export', page: 10, pageSize: 1 },
+      exportFields,
+    }),
+  });
+  assert.equal(response.status, 200);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+  const main = workbook.getWorksheet('订单明细');
+  assert.deepEqual(main.getRow(1).values.slice(1), ['WalmartSku', '订单号']);
+  assert.deepEqual(main.getRow(2).values.slice(1), ['selected-export', 'CHANGE-selected-export']);
+  assert.equal(main.rowCount, 2);
+  assert.equal(main.getImages().length, 0);
+  assert.equal(workbook.getWorksheet('渠道变更历史').rowCount, 2);
+  for (const invalid of [[], ['unknown'], ['orderNumber', 'orderNumber']]) {
+    const rejected = await fetch(base + '/channel-change-tickets/export', {
+      method: 'POST',
+      headers: sessions.admin,
+      body: JSON.stringify({ filters: { q: 'selected-export' }, exportFields: invalid }),
+    });
+    assert.equal(rejected.status, 400);
+  }
+  for (const [headers, filters] of [
+    [sessions.other, { q: 'selected-export' }],
+    [sessions.admin, { q: 'selected-export', shopNames: ['other'] }],
+  ]) {
+    const rejected = await fetch(base + '/channel-change-tickets/export', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ filters, exportFields }),
+    });
+    assert.equal(rejected.status, 400);
+  }
+});
+
+test('工单导出复用当前账号偏好，不覆盖表头设置或其他账号偏好', async () => {
+  await users.operator.update({
+    orderTablePreferences: {
+      order: ['shopName', 'orderNumber', 'purchaseStatus'],
+      hidden: ['purchaseStatus'],
+    },
+  });
+  await users.other.update({ orderTablePreferences: null });
+  const response = await fetch(base + '/auth/order-table-preferences', {
+    method: 'PUT',
+    headers: sessions.operator,
+    body: JSON.stringify({
+      exportOrder: ['walmartSku', 'orderNumber'],
+      exportColumns: ['walmartSku'],
+    }),
+  });
+  assert.equal(response.status, 200);
+  const saved = (await response.json()).preferences;
+  assert.deepEqual(saved.order, ['shopName', 'orderNumber', 'purchaseStatus']);
+  assert.deepEqual(saved.hidden, ['purchaseStatus']);
+  assert.deepEqual(saved.exportOrder, ['walmartSku', 'orderNumber']);
+  assert.deepEqual(saved.exportColumns, ['walmartSku']);
+  const restored = await fetch(base + '/auth/order-table-preferences', {
+    headers: sessions.operator,
+  });
+  assert.deepEqual((await restored.json()).preferences, saved);
+  const other = await fetch(base + '/auth/order-table-preferences', { headers: sessions.other });
+  assert.equal((await other.json()).preferences, null);
+});
+
 test('批量确认跨页工单共用单条规则，清空状态、记录历史，底部包含普通分配且权限一致', async () => {
   const tickets = [];
   for (let i = 0; i < 21; i++) {

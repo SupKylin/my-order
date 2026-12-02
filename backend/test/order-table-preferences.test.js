@@ -71,6 +71,20 @@ test('订单导出偏好支持保存顺序和字段选择，并拒绝空选、�
   assert.ok(allowed.includes('orderNumber'));
 });
 
+test('保存全选导出设置时接受订单列表中的合成物流状态列', () => {
+  const allTableColumns = orderColumns(fields).map(({ key }) => key);
+  const allExportFields = orderExportColumns.map(({ key }) => key);
+  const preferences = validateOrderTablePreferences({
+    order: allTableColumns,
+    hidden: [],
+    exportOrder: allExportFields,
+    exportColumns: allExportFields,
+  });
+  assert.equal(preferences.order.length, allTableColumns.length);
+  assert.ok(preferences.order.includes('logisticsStatus'));
+  assert.equal(preferences.exportColumns.length, allExportFields.length);
+});
+
 test('停用售后列从可选列移除，是否采购售后只读且保留旧列数据定义', () => {
   const columns = orderColumns(fields);
   const flag = columns.find((c) => c.key === 'afterSales');
