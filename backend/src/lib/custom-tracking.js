@@ -226,7 +226,8 @@ export function customTrackingReview(row, record, now = Date.now()) {
   const number = String(row.trackingNumber || '').trim();
   const scan = number ? record?.scan : null;
   const pendingRegistration = scan?.state === 'unregistered';
-  if (isWfsOrder(row)) return { reasons: [], upcoming: null, pendingRegistration };
+  if (row.platformOrderStatus !== '已确认' || isWfsOrder(row))
+    return { reasons: [], upcoming: null, pendingRegistration };
   const due =
     Date.parse(String(row.platformShipDate || '').slice(0, 10) + 'T00:00:00-08:00') - 3 * 86400000;
   if (!number && !Number.isFinite(due)) return null;

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { customTrackingReview, scanEvidence, trackingStatus } from '../src/lib/custom-tracking.js';
 const row = {
+  platformOrderStatus: '已确认',
   trackingNumber: 'T12345',
   platformShipDate: '2027-01-02',
   city: 'Chino',
@@ -200,6 +201,30 @@ test('连续 72 小时按最后轨迹的绝对时间判断，新轨迹解除停�
     assert.equal(make([first], event).lastEventAt, null);
   }
   assert.equal(trackingStatus({ scan: make([]) }, at), '待发货');
+});
+
+test('仅平台已确认可触发定制原因及到期提醒，待注册仍独立显示', () => {
+  for (const platformOrderStatus of [
+    '待确认',
+    '已发货',
+    '已送达',
+    '已取消',
+    '已确认 / 已发货',
+    null,
+    '',
+  ]) {
+    const order = { ...row, platformOrderStatus, trackingNumber: 'TBA123' };
+    assert.deepEqual(review({ state: 'unregistered' }, order), {
+      reasons: [],
+      upcoming: null,
+      pendingRegistration: true,
+    });
+    for (const now of [boundary - 1, boundary]) {
+      const reviewResult = review(null, { ...order, trackingNumber: '' }, now);
+      assert.deepEqual(reviewResult.reasons, []);
+      assert.equal(reviewResult.upcoming, null);
+    }
+  }
 });
 
 test('WFS 履约跳过直接定制标记和到期提醒，仍提供待注册提示', () => {

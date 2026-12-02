@@ -42,6 +42,7 @@ export async function applyTrackingFilters(filters, { needsCustom, logisticsStat
   }));
   const attributes = [
     'id',
+    'platformOrderStatus',
     'fulfillmentParty',
     'orderDate',
     'platformShipDate',

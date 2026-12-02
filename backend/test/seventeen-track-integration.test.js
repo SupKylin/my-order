@@ -65,6 +65,7 @@ before(async () => {
   item = await OrderItem.create({
     orderId: order.id,
     shopName: 'Unassigned Store',
+    platformOrderStatus: '已确认',
     purchaseChannelKey: '',
   });
   await Purchase.create({ itemId: item.id, trackingNumber: 'INTERNAL-123' });
@@ -557,6 +558,40 @@ test('WFS 异常单在订单、物流和导出的需要定制筛选中均被排�
     }
   } finally {
     await item.update({ fulfillmentParty: previous ?? null });
+  }
+});
+
+test('平台订单从已确认变为已发货后，列表、物流和导出同步移除定制标记', async () => {
+  const { exportOrders } = await import('../src/services/order-export.js');
+  const admin = await login('admin');
+  const number = 'TBA5550001';
+  await Purchase.update({ trackingNumber: number }, { where: { itemId: item.id } });
+  const previous = item.platformOrderStatus;
+  try {
+    for (const platformOrderStatus of ['待确认', '已确认', '已发货']) {
+      await item.update({ platformOrderStatus });
+      const marked = platformOrderStatus === '已确认';
+      for (const path of ['/api/orders', '/api/orders/tracking-items']) {
+        const url = path + '?q=' + number + '&needsCustom=';
+        const matching = await request(url + marked, 'GET', null, admin);
+        assert.equal(matching.data.total, 1);
+        if (path === '/api/orders') {
+          assert.deepEqual(
+            matching.data.rows[0].customTracking.reasons,
+            marked ? ['TBA 单号'] : [],
+          );
+        }
+        assert.equal((await request(url + !marked, 'GET', null, admin)).data.total, 0);
+      }
+    }
+    for (const template of [false, true]) {
+      await assert.rejects(
+        exportOrders({ filters: { q: number, needsCustom: true } }, {}, template),
+        /没有可导出的订单/,
+      );
+    }
+  } finally {
+    await item.update({ platformOrderStatus: previous });
   }
 });
 
