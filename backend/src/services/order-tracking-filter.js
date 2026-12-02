@@ -15,7 +15,7 @@ export async function withTrackingReview(rows, now) {
   for (const row of rows) {
     const record = byNumber.get(row.trackingNumber?.trim());
     row.customTracking = customTrackingReview(row, record, now);
-    row.logisticsStatus = row.trackingNumber?.trim() ? trackingStatus(record, now) : null;
+    row.logisticsStatus = row.trackingNumber?.trim() ? trackingStatus(record, now, row) : null;
   }
   return rows;
 }
