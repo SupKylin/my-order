@@ -1,5 +1,5 @@
 import { setTimeout as wait } from 'node:timers/promises';
-import { applyCustomTrackingFilter } from './order-tracking-filter.js';
+import { applyTrackingFilters } from './order-tracking-filter.js';
 import { scanEvidence, trackingStatus } from '../lib/custom-tracking.js';
 import { config } from '../config.js';
 import { AppError, assert } from '../errors.js';
@@ -569,13 +569,16 @@ export async function processTrackingRegistrations(options, stopping = () => fal
   if (config.environment.name !== 'production' || process.env.NODE_ENV !== 'production')
     return minute;
   const rows = await db.query(
-    `SELECT DISTINCT TRIM(p.trackingNumber) AS number
+    `SELECT TRIM(p.trackingNumber) AS number,
+      MIN(COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(c.autoRegistration, '$.retryAt')) AS UNSIGNED),
+                   UNIX_TIMESTAMP(p.trackingNumberEnteredAt) * 1000)) AS readyAt
     FROM purchases p LEFT JOIN tracking_carriers c ON c.trackingNumber = TRIM(p.trackingNumber)
     WHERE ${eligiblePurchase} AND TRIM(p.trackingNumber) REGEXP '^[A-Za-z0-9-]{5,50}$'
       AND (c.autoRegistration IS NULL OR (
         JSON_UNQUOTE(JSON_EXTRACT(c.autoRegistration, '$.status')) = 'retry' AND
         CAST(JSON_UNQUOTE(JSON_EXTRACT(c.autoRegistration, '$.retryAt')) AS UNSIGNED) <= :now))
-    ORDER BY number LIMIT ${batchSize}`,
+    GROUP BY TRIM(p.trackingNumber)
+    ORDER BY readyAt, number LIMIT ${batchSize}`,
     {
       replacements: { start: registrationStart, now: Date.now() },
       type: QueryTypes.SELECT,
@@ -667,11 +670,8 @@ export async function listTrackingItems(query, user) {
       required: true,
       where: { ownerId: user.id },
     });
-  const filters = await applyCustomTrackingFilter(
-    { where, include },
-    query.needsCustom,
-    Date.now(),
-  );
+  const now = Date.now();
+  const filters = await applyTrackingFilters({ where, include }, query, now);
   const result = await OrderItem.findAndCountAll({
     attributes: ['id', 'shopName', 'walmartSku', 'productName', 'orderDate'],
     ...filters,
@@ -705,7 +705,7 @@ export async function listTrackingItems(query, user) {
         orderDate: item.orderDate,
         trackingNumber: item.purchase.trackingNumber,
         carrierName: carrierLabel(record, number),
-        logisticsStatus: trackingStatus(record),
+        logisticsStatus: trackingStatus(record, now),
         ...deliveryDisplay(
           record,
           item.purchase.purchaseShipDate,

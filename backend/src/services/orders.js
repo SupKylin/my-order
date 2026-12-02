@@ -1,4 +1,4 @@
-import { withTrackingReview, applyCustomTrackingFilter } from './order-tracking-filter.js';
+import { withTrackingReview, applyTrackingFilters } from './order-tracking-filter.js';
 import { EXTERNAL_ROLE, externalEditableKeys, externalOrder } from '../lib/external-purchasing.js';
 import { enrichSellerRefunds } from './seller-refund.js';
 import { enrichChannelChangeTickets } from './channel-change-tickets.js';
@@ -535,11 +535,7 @@ export async function listOrders(query, user) {
     pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
   // 单次查询使用同一时间点，避免跨截止时间时分页与统计条件不同。
   const now = Date.now();
-  const filters = await applyCustomTrackingFilter(
-    buildFilters(query, now, user),
-    query.needsCustom,
-    now,
-  );
+  const filters = await applyTrackingFilters(buildFilters(query, now, user), query, now);
   const result = await OrderItem.findAndCountAll({
     ...filters,
     limit: pageSize,

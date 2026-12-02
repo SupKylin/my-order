@@ -13,6 +13,7 @@ const columnKeys = new Set([
   'supplierAssignmentStatus',
   'storeOwner',
   'returnStatuses',
+  'logisticsStatus',
 ]);
 const fixedKeys = ['shopName', 'orderNumber'];
 const exportColumnKeys = new Set(orderExportColumns.map(({ key }) => key));

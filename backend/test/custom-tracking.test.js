@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { customTrackingReview, scanEvidence } from '../src/lib/custom-tracking.js';
+import { customTrackingReview, scanEvidence, trackingStatus } from '../src/lib/custom-tracking.js';
 const row = {
   trackingNumber: 'T12345',
   platformShipDate: '2027-01-02',
@@ -22,6 +22,21 @@ test('零条或一条在平台发货日前三天零点生效，跨年、无日�
   assert.deepEqual(review({ state: 'unregistered' }).reasons, []);
   assert.deepEqual(review(null).reasons, []);
   assert.deepEqual(review({ state: 'checked', count: 2 }).reasons, []);
+});
+test('无内部单号从平台发货前三日零点起标记，补号后解除', () => {
+  for (const trackingNumber of [null, '', '  ']) {
+    const order = { ...row, trackingNumber };
+    const reason = '尚未填写内部物流单号';
+    assert.deepEqual(review(null, order, boundary - 1), {
+      reasons: [],
+      upcoming: { reason, at: boundary },
+      pendingRegistration: false,
+    });
+    assert.deepEqual(review(null, order, boundary).reasons, [reason]);
+    assert.deepEqual(review(null, order, boundary + 4 * 86400000).reasons, [reason]);
+    assert.equal(review(null, { ...order, platformShipDate: null }), null);
+  }
+  assert.deepEqual(review(null).reasons, []);
 });
 test('TBA、USPS 合作伙伴、配送异常、发货仓和名单外物流命中可并列', () => {
   const entry = {
@@ -89,8 +104,7 @@ test('签收才比较共有地址字段，州简称、街道和邮编归一化�
   assert.ok(review(scan()).reasons.includes('实际送达地址与订单地址不一致'));
 });
 
-test('物流状态以异常、签收优先，其余按轨迹数量和运输状态判断', async () => {
-  const { trackingStatus } = await import('../src/lib/custom-tracking.js');
+test('物流状态以异常、签收优先，其余按轨迹数量和运输状态判断', () => {
   for (const [scan, expected] of [
     [{ state: 'checked', count: 0 }, '待发货'],
     [{ state: 'checked', count: 1, providerStatus: 'InTransit' }, '待发货'],
@@ -153,4 +167,37 @@ test('仓库匹配仅取去重后的最早两条，预报占位，寄件地址�
     review({ warehouse: true }, { ...row, trackingNumber: 'TBA12345' }, boundary - 1).reasons,
     ['TBA 单号'],
   );
+});
+
+test('连续 72 小时按最后轨迹的绝对时间判断，新轨迹解除停滞，签收和缺时间单号豁免', () => {
+  const first = { time_utc: '2026-11-28 05:00:00', description: 'Accepted' };
+  const last = { time_raw: { date: '2026-11-29', time: '23:00:00', timezone: '-05:00' } };
+  const at = Date.parse('2026-12-03T04:00:00Z');
+  const make = (events, latest_event) =>
+    scanEvidence({
+      track_info: { latest_event, tracking: { providers: [{ events }] } },
+    });
+  const old = make([last, first], first);
+  assert.equal(trackingStatus({ scan: old }, at - 1), '在途中');
+  assert.equal(trackingStatus({ scan: { ...old, checkedAt: at } }, at), '物流异常');
+  assert.ok(review(old, row, at).reasons.includes('物流轨迹已连续 72 小时未更新'));
+  assert.equal(trackingStatus({ scan: make([last]) }, at), '物流异常');
+  const fresh = make([first, last], { time_iso: '2026-12-03T09:30:00+08:00' });
+  assert.equal(trackingStatus({ scan: fresh }, at), '在途中');
+  assert.deepEqual(review(fresh, row, at).reasons, []);
+  for (const record of [
+    { scan: { ...old, delivered: true } },
+    { scan: old, delivery: { delivered: true } },
+  ]) {
+    assert.equal(trackingStatus(record, at), '已送达');
+    assert.deepEqual(customTrackingReview(row, record, at).reasons, []);
+  }
+  for (const event of [
+    { time_iso: '2026-11-20' },
+    { time_iso: '2026-11-20T09:00:00' },
+    { time_utc: '2026-02-30T10:00:00Z' },
+  ]) {
+    assert.equal(make([first], event).lastEventAt, null);
+  }
+  assert.equal(trackingStatus({ scan: make([]) }, at), '待发货');
 });

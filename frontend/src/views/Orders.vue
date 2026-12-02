@@ -15,6 +15,7 @@ import {
 } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useOrders } from '../composables/useOrders';
+import LogisticsStatusFilter from '../components/orders/LogisticsStatusFilter.vue';
 import { orderApi } from '../api/orders';
 import { api } from '../api/http';
 import OrderTable from '../components/orders/OrderTable.vue';
@@ -314,6 +315,7 @@ const activeAdvancedFilters = computed(
       'isManuallyClosed',
       'isLoss',
       'needsCustom',
+      'logisticsStatus',
       'settlement',
       'startDate',
       'endDate',
@@ -908,7 +910,10 @@ async function submitStatus() {
               label="未标记定制"
               value="false"
             /> </el-select
-          ><el-select v-model="filters.settlement" placeholder="结算情况" clearable
+          ><LogisticsStatusFilter v-model="filters.logisticsStatus" /><el-select
+            v-model="filters.settlement"
+            placeholder="结算情况"
+            clearable
             ><el-option label="已结算" value="已结算" /><el-option
               label="未结算"
               value="未结算" /></el-select

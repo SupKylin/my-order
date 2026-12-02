@@ -480,6 +480,27 @@ test('需要定制在服务端筛选，列表计数、物流页、日期变更�
     assert.equal((await search('false')).data.total, 0);
     assert.equal((await search('true', ops)).data.total, 0);
     assert.equal((await search('invalid')).status, 400);
+    const byStatus = (status, extra = '', session = admin) =>
+      request(
+        path + '?q=' + number + '&pageSize=1&logisticsStatus=' + encodeURIComponent(status) + extra,
+        'GET',
+        null,
+        session,
+      );
+    assert.equal((await byStatus('在途中')).data.total, 1);
+    assert.equal((await byStatus('已送达')).data.total, 0);
+    assert.equal((await byStatus('待发货')).data.total, 0);
+    assert.equal((await byStatus('在途中', '&needsCustom=false')).data.total, 0);
+    assert.equal((await byStatus('在途中', '', ops)).data.total, 0);
+    assert.equal((await byStatus('invalid')).status, 400);
+    const record = await TrackingCarrier.findOne({ where: { trackingNumber: number } });
+    const prior = record.scan;
+    await record.update({ scan: { ...prior, lastEventAt: Date.now() - 72 * 3600000 } });
+    const stalled = await byStatus('物流异常', '&needsCustom=true');
+    assert.equal(stalled.data.total, 1);
+    assert.equal(stalled.data.rows[0].logisticsStatus, '物流异常');
+    assert.equal((await byStatus('在途中')).data.total, 0);
+    await record.update({ scan: prior });
   }
   await item.update({ orderDate: '2026-11-30' });
   assert.equal(
@@ -487,6 +508,24 @@ test('需要定制在服务端筛选，列表计数、物流页、日期变更�
       .total,
     1,
   );
+});
+
+test('订单列表和定制筛选均保留整页无内部单号的到期订单', async () => {
+  const admin = await login('admin');
+  await item.update({ platformShipDate: '2020-12-03' });
+  const [purchase] = await Purchase.findAll({ where: { itemId: item.id } });
+  await purchase.update({ trackingNumber: null });
+  const url = '/api/orders?q=TRACK-ORDER';
+  for (const flag of ['', '&needsCustom=true']) {
+    const result = await request(url + flag, 'GET', null, admin);
+    assert.equal(result.status, 200);
+    assert.equal(result.data.total, 1);
+    assert.equal(result.data.rows[0].logisticsStatus, null);
+    assert.deepEqual(result.data.rows[0].customTracking.reasons, ['尚未填写内部物流单号']);
+  }
+  assert.equal((await request(url + '&needsCustom=false', 'GET', null, admin)).data.total, 0);
+  await purchase.update({ trackingNumber: 'FILLED-001' });
+  assert.equal((await request(url + '&needsCustom=true', 'GET', null, admin)).data.total, 0);
 });
 
 test('正式自动注册按当前内部单号录入时间补录、并发去重，换号重扫，测试站只读', async () => {
@@ -582,6 +621,23 @@ test('正式自动注册按当前内部单号录入时间补录、并发去重�
     assert.equal(historic.trackingNumberEnteredAt.getTime(), entered);
     await processTrackingRegistrations();
     assert.deepEqual(registered.sort(), ['009987654321', 'NEEDS-CARRIER', 'future-01']);
+    // 已到期重试的单号排在仍等待首查的旧任务之后，即便字母顺序更早。
+    await purchase('AAA-RETRY', monday);
+    await purchase('ZZZ-FIRST', monday);
+    await migrateTrackingRegistration();
+    await TrackingCarrier.create({
+      trackingNumber: 'AAA-RETRY',
+      autoRegistration: { status: 'retry', retryAt: Date.now() - 1 },
+    });
+    const attempts = [];
+    const delay = await processTrackingRegistrations({
+      transport: async (_url, { body }) => {
+        attempts.push(JSON.parse(body)[0].number);
+        return new Response('', { status: 429 });
+      },
+    });
+    assert.deepEqual(attempts, ['ZZZ-FIRST']);
+    assert.equal(delay, 300000);
   } finally {
     globalThis.fetch = originalFetch;
     config.environment.name = prevEnvironment;
