@@ -221,7 +221,7 @@ async function currentShipment(itemId, user) {
     /^[A-Za-z0-9-]{5,50}$/.test(trackNo),
     '17TRACK 单号需要 5 至 50 位字母、数字或连字符，请检查内部物流单号',
   );
-  return { trackNo, purchaseShipDate: item.purchaseShipDate };
+  return { trackNo, purchaseShipDate: item.purchaseShipDate, item };
 }
 
 // 17TRACK 会把部分含字母的单号转为大写；保留采购原值及前导零，仅规范化响应比对。
@@ -329,7 +329,7 @@ export function startTrackingScanner() {
 }
 
 export async function getTracking(itemId, user, options) {
-  const { trackNo, purchaseShipDate } = await currentShipment(itemId, user);
+  const { trackNo, purchaseShipDate, item } = await currentShipment(itemId, user);
   const previous = await TrackingCarrier.findByPk(trackNo);
   const carrier = queryCarrier(trackNo, previous);
   const started = Date.now();
@@ -414,7 +414,7 @@ export async function getTracking(itemId, user, options) {
   return {
     trackNo,
     shipments,
-    logisticsStatus: trackingStatus(record),
+    logisticsStatus: trackingStatus(record, started, item),
     ...deliveryDisplay(record, purchaseShipDate, history.get(historyCode)),
     carrierName: carrierLabel(record, trackNo),
     suggestedCarrier: carrier,
@@ -673,7 +673,18 @@ export async function listTrackingItems(query, user) {
   const now = Date.now();
   const filters = await applyTrackingFilters({ where, include }, query, now);
   const result = await OrderItem.findAndCountAll({
-    attributes: ['id', 'shopName', 'walmartSku', 'productName', 'orderDate'],
+    attributes: [
+      'id',
+      'shopName',
+      'walmartSku',
+      'productName',
+      'orderDate',
+      'address1',
+      'address2',
+      'city',
+      'state',
+      'postalCode',
+    ],
     ...filters,
     limit: pageSize,
     offset: (page - 1) * pageSize,
@@ -705,7 +716,7 @@ export async function listTrackingItems(query, user) {
         orderDate: item.orderDate,
         trackingNumber: item.purchase.trackingNumber,
         carrierName: carrierLabel(record, number),
-        logisticsStatus: trackingStatus(record, now),
+        logisticsStatus: trackingStatus(record, now, item),
         ...deliveryDisplay(
           record,
           item.purchase.purchaseShipDate,

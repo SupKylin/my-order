@@ -105,6 +105,39 @@ test('签收才比较共有地址字段，州简称、街道和邮编归一化�
   assert.ok(review(scan()).reasons.includes('实际送达地址与订单地址不一致'));
 });
 
+test('签收地址仅按双方可比字段判异常，区分常见缩写、旧快照和中转地点', () => {
+  const order = {
+    ...row,
+    city: 'Sherwood',
+    state: 'AR',
+    address1: '100 E Test Ave',
+    postalCode: '72120',
+  };
+  const status = (location, stage = 'Delivered') =>
+    trackingStatus(
+      {
+        scan: scanEvidence({ track_info: { latest_event: { stage, location } } }),
+      },
+      boundary,
+      order,
+    );
+  assert.equal(status('100 East Test Avenue, SHERWOOD, Arkansas, 72120-1234'), '已送达');
+  assert.equal(status('101 E Test Ave, Sherwood, AR 72120'), '物流异常');
+  assert.equal(status('Sherwood, AR'), '已送达');
+  assert.equal(status('Little Rock, AR'), '物流异常');
+  assert.equal(status('Sherwood, AR, 72001'), '物流异常');
+  assert.equal(status('Front door'), '已送达');
+  assert.equal(status('Little Rock, AR', 'InTransit'), '待发货');
+  assert.equal(
+    trackingStatus(
+      { delivery: { delivered: true, actualAddress: 'Little Rock, AR, US' } },
+      boundary,
+      order,
+    ),
+    '物流异常',
+  );
+});
+
 test('物流状态以异常、签收优先，其余按轨迹数量和运输状态判断', () => {
   for (const [scan, expected] of [
     [{ state: 'checked', count: 0 }, '待发货'],

@@ -54,16 +54,8 @@ const purchaseTag = computed(() => {
 const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value.value : ''));
 </script>
 <template>
-  <div
-    v-if="field.key === 'orderNumber'"
-    class="order-number-cell"
-    :class="{
-      'has-logistics-status': Boolean(row.logisticsStatus),
-      'has-cancellation-intent': showCancellationIntent,
-      'has-channel-change': Boolean(row.channelChangeTicket),
-    }"
-  >
-    <div v-if="row.logisticsStatus" class="order-number-summary">
+  <div v-if="field.key === 'orderNumber'" class="order-number-cell">
+    <div v-if="row.logisticsStatus || customReasons.length" class="order-status-line">
       <el-button
         v-if="row.logisticsStatus === '待注册'"
         type="warning"
@@ -73,16 +65,19 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
         @click.stop="emit('tracking', row)"
         >待注册</el-button
       >
-      <el-tag v-else :type="logisticsTagTypes[row.logisticsStatus] || 'info'" size="small">
+      <el-tag
+        v-else-if="row.logisticsStatus"
+        :type="logisticsTagTypes[row.logisticsStatus] || 'info'"
+        size="small"
+      >
         {{ row.logisticsStatus }}
       </el-tag>
-      <span class="mono order-number-text">{{ value ?? '—' }}</span>
+      <el-tooltip v-if="customReasons.length" :content="customReasons.join('；')" placement="top">
+        <span class="custom-order-badge" tabindex="0" aria-label="需要申请定制">需定制</span>
+      </el-tooltip>
     </div>
-    <span v-else class="mono order-number-text">{{ value ?? '—' }}</span>
+    <span class="mono order-number-text">{{ value ?? '—' }}</span>
     <el-tag v-if="row.isManuallyClosed" type="danger" effect="dark" size="small">已关闭</el-tag>
-    <el-tooltip v-if="customReasons.length" :content="customReasons.join('；')" placement="top">
-      <el-tag type="danger" size="small" tabindex="0">需要申请定制</el-tag>
-    </el-tooltip>
     <el-button
       v-if="row.customTracking?.pendingRegistration && row.logisticsStatus !== '待注册'"
       type="warning"
@@ -263,19 +258,22 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
 </template>
 
 <style scoped>
-.order-number-cell.has-logistics-status {
+.order-status-line {
+  flex-basis: 100%;
+  display: flex;
   flex-wrap: wrap;
-  row-gap: 4px;
+  justify-content: center;
+  align-items: center;
+  gap: 2px 5px;
 }
-.order-number-summary {
-  display: grid;
-  justify-items: center;
-  gap: 2px;
-  max-width: 100%;
-  min-width: 0;
-}
-.order-number-summary .order-number-text {
-  max-width: 100%;
+.custom-order-badge {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--el-color-danger-light-9);
+  color: var(--el-color-danger-dark-2);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
 }
 .tracking-number-cell {
   display: flex;

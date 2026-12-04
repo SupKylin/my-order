@@ -56,6 +56,30 @@ function place(a = {}, location = '') {
     street: canonicalStreet(a?.street),
   };
 }
+// 签收地点有时只提供一段美式地址文本。仅拆分能确认州和城市的格式。
+function deliveryPlace(address, location) {
+  const match = String(location || '')
+    .trim()
+    .match(
+      /^(?:(\d[\w-]*\s+[^,]+),\s*)?([^,]+),\s*([A-Za-z ]+?)(?:(?:,\s*|\s+)(\d{5}(?:-\d{4})?))?(?:,\s*(?:US|USA|United States|Canada))?$/i,
+    );
+  if (!match || !usStates.has(state(match[3]))) return place(address, location);
+  return place({
+    street: address?.street || match[1],
+    city: address?.city || match[2],
+    state: address?.state || match[3],
+    postal_code: address?.postal_code || match[4],
+  });
+}
+function deliveredAddressMismatch(order, record) {
+  const scan = record?.scan;
+  if (!order || scan?.state === 'ambiguous') return false;
+  if (scan?.destination && Object.values(scan.destination).some(Boolean))
+    return addressMismatch(order, scan.destination);
+  if (record?.delivery?.delivered && record.delivery.actualAddress)
+    return addressMismatch(order, deliveryPlace(null, record.delivery.actualAddress));
+  return false;
+}
 function addressMismatch(order, target) {
   if (!target) return false;
   const expected = place({
@@ -159,7 +183,7 @@ export function scanEvidence(entry) {
         )
       : null;
   const { event: signed, actual, hasSignedEvent } = signature(info, all);
-  const destination = signed ? place(signed.address, signed.location) : null;
+  const destination = signed ? deliveryPlace(signed.address, signed.location) : null;
   const codes = providers.map((p) => p.provider?.key);
   const partner =
     (Number(entry.carrier) > 0 &&
@@ -209,9 +233,10 @@ function hasStalled(record, now) {
   );
 }
 
-export function trackingStatus(record, now = Date.now()) {
+export function trackingStatus(record, now = Date.now(), order) {
   const scan = record?.scan;
   if (scan?.apiError || scan?.exception || scan?.providerStatus === 'Expired') return '物流异常';
+  if (deliveredAddressMismatch(order, record)) return '物流异常';
   if (scan?.delivered || record?.delivery?.delivered) return '已送达';
   if (scan?.state === 'unregistered') return '待注册';
   if (scan?.state !== 'checked') return '待查询';
@@ -245,7 +270,7 @@ export function customTrackingReview(row, record, now = Date.now()) {
   if (timedReason && now >= due) reasons.push(timedReason);
   if (scan?.exception) reasons.push('物流异常');
   if (number && hasStalled(record, now)) reasons.push('物流轨迹已连续 72 小时未更新');
-  if (addressMismatch(row, scan?.destination)) reasons.push('实际送达地址与订单地址不一致');
+  if (number && deliveredAddressMismatch(row, record)) reasons.push('实际送达地址与订单地址不一致');
   if (scan?.firstTwoWarehouseMatch) reasons.push('最早两条物流轨迹中有城市及州匹配 WFS/FBA 仓库');
   if (
     scan?.unsupported ||

@@ -360,6 +360,63 @@ test('预计与签收时间贯通详情和列表，历史区间仅使用同一�
   }
 });
 
+test('同一签收单号按每笔订单收件地址判异常，列表、物流详情和筛选一致', async () => {
+  const admin = await login('admin');
+  const number = 'ADDRESS-SHARED-TEST';
+  const orders = [];
+  for (const city of ['Sherwood', 'Little Rock']) {
+    const header = await Order.create({ orderNumber: 'ADDRESS-' + city });
+    const line = await OrderItem.create({
+      orderId: header.id,
+      purchaseChannelKey: '',
+      city,
+      state: 'AR',
+      platformOrderStatus: '已发货',
+    });
+    await Purchase.create({ itemId: line.id, trackingNumber: number });
+    orders.push(line);
+  }
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).startsWith('https://api.17track.net/')) return originalFetch(url, options);
+    return new Response(
+      JSON.stringify({
+        code: 0,
+        data: {
+          accepted: [
+            {
+              number,
+              carrier: 100003,
+              track_info: {
+                latest_status: { status: 'Delivered' },
+                latest_event: { stage: 'Delivered', location: 'Sherwood, AR' },
+              },
+            },
+          ],
+          rejected: [],
+        },
+      }),
+    );
+  };
+  for (const line of orders) {
+    const expected = line.city === 'Sherwood' ? '已送达' : '物流异常';
+    const detail = await request('/api/orders/' + line.id + '/tracking', 'GET', null, admin);
+    assert.equal(detail.data.logisticsStatus, expected);
+    for (const path of ['/api/orders', '/api/orders/tracking-items']) {
+      const response = await request(
+        path + '?q=' + number + '&logisticsStatus=' + encodeURIComponent(expected),
+        'GET',
+        null,
+        admin,
+      );
+      assert.equal(response.data.total, 1);
+      assert.equal(response.data.rows[0].id, line.id);
+      assert.equal(response.data.rows[0].logisticsStatus, expected);
+      if (path === '/api/orders')
+        assert.deepEqual(response.data.rows[0].customTracking.reasons, []);
+    }
+  }
+});
+
 test('12 位单号保留前导零并默认 FedEx，手动配对后的查询和列表沿用所选承运商', async () => {
   const admin = await login('admin');
   const directory = '/api/orders/tracking-carriers';
@@ -451,9 +508,21 @@ test('后台扫描只查询，订单列表区分待注册、零轨迹与服务�
   await scanTrackingPage('', options);
   assert.deepEqual((await read()).reasons, []);
   assert.ok((await read()).pendingRegistration);
+  const pendingLists = ['/api/orders', '/api/orders/tracking-items'].map(
+    (path) => path + '?q=' + number + '&logisticsStatus=' + encodeURIComponent('待注册'),
+  );
+  for (const path of pendingLists) {
+    const result = await request(path, 'GET', null, admin);
+    assert.equal(result.status, 200);
+    assert.equal(result.data.total, 1);
+    assert.equal(result.data.rows[0].logisticsStatus, '待注册');
+  }
   code = -18019909;
   await scanTrackingPage('', options);
   assert.deepEqual((await read()).reasons, ['查不到物流轨迹']);
+  for (const path of pendingLists) {
+    assert.equal((await request(path, 'GET', null, admin)).data.total, 0);
+  }
   code = -18019908;
   await scanTrackingPage('', options);
   assert.deepEqual((await read()).reasons, ['查不到物流轨迹']);
