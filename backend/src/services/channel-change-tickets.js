@@ -346,6 +346,15 @@ function channelChangeFilters(query, user) {
     assert(['open', 'completed'].includes(query.status), '工单状态无效');
     where.status = query.status;
   }
+  if (query.orderNumbers) {
+    assert(typeof query.orderNumbers === 'string', '批量订单号格式无效');
+    const numbers = [...new Set(query.orderNumbers.trim().split(/\s+/).filter(Boolean))];
+    assert(
+      numbers.length <= 200 && numbers.every((number) => number.length <= 191),
+      '单次最多查询 200 个有效订单号',
+    );
+    if (numbers.length) where['$item.order.orderNumber$'] = { [Op.in]: numbers };
+  }
   if (query.q) {
     assert(typeof query.q === 'string' && query.q.length <= 191, '关键词最多191个字符');
     const like = `%${query.q.trim().replace(/[\\%_]/g, '\\$&')}%`;

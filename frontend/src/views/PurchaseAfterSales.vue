@@ -21,6 +21,7 @@ const route = useRoute(),
   meta = useMeta();
 const draft = reactive({
   q: '',
+  orderNumbers: '',
   status: '',
   supplierFeedback: '',
   purchaseReplied: '',
@@ -128,12 +129,33 @@ async function loadList() {
     if (version === listVersion) loading.value = false;
   }
 }
+const batchOrderDialog = ref(false),
+  batchOrderDraft = ref('');
+const batchOrderCount = computed(
+  () => new Set(draft.orderNumbers.trim().split(/\s+/).filter(Boolean)).size,
+);
+function openBatchOrderDialog() {
+  batchOrderDraft.value = draft.orderNumbers;
+  batchOrderDialog.value = true;
+}
+function applyBatchOrderSearch() {
+  if (loading.value) return;
+  const numbers = [...new Set(batchOrderDraft.value.trim().split(/\s+/).filter(Boolean))];
+  if (numbers.length > 200 || numbers.some((number) => number.length > 191))
+    return ElMessage.warning('单次最多查询 200 个订单号，每个订单号最多 191 个字符');
+  if (datePicker.value && !datePicker.value.validate(draft.dates)) return;
+  draft.orderNumbers = numbers.join(' ');
+  draft.q = '';
+  batchOrderDialog.value = false;
+  search();
+}
 function search() {
   if (loading.value) return;
   if (datePicker.value && !datePicker.value.validate(draft.dates)) return;
   clearSelection();
   applied = {
     q: draft.q.trim(),
+    orderNumbers: draft.orderNumbers,
     status: draft.status,
     supplierFeedback: draft.supplierFeedback,
     purchaseReplied: draft.purchaseReplied,
@@ -150,6 +172,7 @@ function search() {
 function reset() {
   Object.assign(draft, {
     q: '',
+    orderNumbers: '',
     status: '',
     supplierFeedback: '',
     purchaseReplied: '',
@@ -235,6 +258,9 @@ onBeforeUnmount(() => {
         placeholder="搜索店铺名、订单号、SKU或商品名称"
         @keyup.enter="search"
       />
+      <el-button :disabled="loading" @click="openBatchOrderDialog">
+        批量订单号{{ batchOrderCount ? ` (${batchOrderCount})` : '' }}
+      </el-button>
       <el-select
         v-model="draft.shopNames"
         multiple
@@ -475,6 +501,21 @@ onBeforeUnmount(() => {
       />
     </div>
   </section>
+  <el-dialog v-model="batchOrderDialog" title="批量搜索订单号" width="520px">
+    <el-input
+      v-model="batchOrderDraft"
+      type="textarea"
+      :rows="8"
+      resize="vertical"
+      placeholder="粘贴订单号，用换行或空格分隔"
+      aria-label="批量订单号"
+    />
+    <template #footer>
+      <el-button @click="batchOrderDialog = false">取消</el-button>
+      <el-button @click="batchOrderDraft = ''">清空</el-button>
+      <el-button type="primary" :loading="loading" @click="applyBatchOrderSearch">查询</el-button>
+    </template>
+  </el-dialog>
   <AfterSaleDrawer
     ref="drawer"
     :ticket-id="route.query.ticket"

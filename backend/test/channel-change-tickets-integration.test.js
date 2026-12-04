@@ -1,4 +1,5 @@
 import { test as baseTest, before, after } from 'node:test';
+import { channelChangeExportItems } from '../src/services/channel-change-tickets.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -1229,4 +1230,82 @@ test('是否渠道变更筛选含未执行与已关闭历史，无多工单重�
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(Buffer.concat(chunks));
   assert.equal(workbook.getWorksheet('订单明细').rowCount, 2);
+});
+
+test('批量订单号精确匹配、去重，分页计数及权限交集与导出一致', async () => {
+  const ownIds = [];
+  const order = await Order.create({ orderNumber: '000123' });
+  for (let index = 0; index < 22; index++) {
+    const item = await OrderItem.create({
+      orderId: order.id,
+      shopName: 'operator',
+      walmartSku: `batch-orders-${index}`,
+      purchaseChannelKey: `batch-orders-${index}`,
+      fulfillmentParty: 'SellerFulfilled',
+    });
+    ownIds.push(item.id);
+    await Ticket.create({
+      requestId: randomUUID(),
+      beforeChannels: [],
+      targetChannels: [],
+      itemId: item.id,
+      createdBy: users.operator.id,
+      creatorName: 'operator',
+      lastActivityAt: new Date(),
+      status: index === 0 ? 'completed' : 'open',
+    });
+  }
+  for (const [number, shop] of [
+    ['0001234', 'operator'],
+    ['000456', 'other'],
+  ]) {
+    const order = await Order.create({ orderNumber: number });
+    const item = await OrderItem.create({
+      orderId: order.id,
+      shopName: shop,
+      walmartSku: `batch-orders-${number}`,
+      purchaseChannelKey: `batch-orders-${number}`,
+      fulfillmentParty: 'SellerFulfilled',
+    });
+    await Ticket.create({
+      requestId: randomUUID(),
+      beforeChannels: [],
+      targetChannels: [],
+      itemId: item.id,
+      createdBy: users.admin.id,
+      creatorName: 'admin',
+      lastActivityAt: new Date(),
+      status: 'open',
+    });
+  }
+  const filters = { orderNumbers: ' 000123\n000456\t000123 ' };
+  const result = await list({ ...filters, page: 2 }, users.operator);
+  assert.equal(result.total, 22);
+  assert.equal(result.rows.length, 2);
+  assert.equal(result.openCount, 21);
+
+  const completed = await list({ ...filters, status: 'completed' }, users.operator);
+  assert.equal(completed.total, 1);
+  assert.equal(completed.openCount, 21);
+  assert.equal((await list(filters, users.admin)).total, 23);
+  assert.equal((await list({ ...filters, ownerId: users.other.id }, users.operator)).total, 0);
+  assert.equal((await list({ ...filters, shopNames: ['other'] }, users.admin)).total, 1);
+  assert.equal((await list({ ...filters, q: 'not-present' }, users.admin)).total, 0);
+  assert.equal((await list({ orderNumbers: '123' }, users.admin)).total, 0);
+  assert.equal((await list({ orderNumbers: ' \n\t ', q: 'batch-orders-' }, users.admin)).total, 24);
+  assert.deepEqual(
+    (await channelChangeExportItems({ ...filters, page: 2 }, users.operator)).sort((a, b) => a - b),
+    ownIds,
+  );
+  assert.equal(
+    (await channelChangeExportItems({ ...filters, ownerId: users.other.id }, users.operator))
+      .length,
+    0,
+  );
+  for (const orderNumbers of [
+    ['000123'],
+    'A'.repeat(192),
+    Array.from({ length: 201 }, (_, i) => `N${i}`).join(' '),
+  ])
+    await assert.rejects(() => list({ orderNumbers }, users.admin), /批量订单号格式无效|200/);
 });
