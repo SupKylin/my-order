@@ -1,4 +1,5 @@
 <script setup>
+import LogisticsStatus from '../components/orders/LogisticsStatus.vue';
 import { computed, onMounted, ref } from 'vue';
 import { Search, Refresh, View } from '@element-plus/icons-vue';
 import LogisticsStatusFilter from '../components/orders/LogisticsStatusFilter.vue';
@@ -122,7 +123,13 @@ onMounted(loadShipments);
               <span class="tracking-number">{{ row.trackingNumber }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="物流状态" prop="logisticsStatus" width="100" />
+          <el-table-column label="物流状态" prop="logisticsStatus" width="100">
+            <template #default="{ row }"
+              ><LogisticsStatus
+                :status="row.logisticsStatus"
+                :reasons="row.logisticsExceptionReasons"
+            /></template>
+          </el-table-column>
           <el-table-column label="物流公司" min-width="155" show-overflow-tooltip>
             <template #default="{ row }">{{ row.carrierName || '待识别' }}</template>
           </el-table-column>

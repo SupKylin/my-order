@@ -1,4 +1,5 @@
 <script setup>
+import LogisticsStatus from './LogisticsStatus.vue';
 import { computed } from 'vue';
 import { Van } from '@element-plus/icons-vue';
 import { useMeta } from '../../stores/meta';
@@ -38,12 +39,6 @@ const value = computed(() => props.row[props.field.key]);
 const imageList = computed(() => parseImageValues(value.value));
 const imagePreviewUrls = computed(() => imageList.value.map((path) => meta.imageUrl(path)));
 const shippingHours = computed(() => shippingRemainingHours(value.value, props.warningNow));
-const logisticsTagTypes = {
-  待发货: 'warning',
-  在途中: 'primary',
-  已送达: 'success',
-  物流异常: 'danger',
-};
 const factorLabels = { low: '低', medium: '平', high: '高' };
 const purchaseTag = computed(() => {
   const status = value.value;
@@ -65,15 +60,14 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
         @click.stop="emit('tracking', row)"
         >待注册</el-button
       >
-      <el-tag
+      <LogisticsStatus
         v-else-if="row.logisticsStatus"
-        :type="logisticsTagTypes[row.logisticsStatus] || 'info'"
-        size="small"
-      >
-        {{ row.logisticsStatus }}
-      </el-tag>
+        :status="row.logisticsStatus"
+        :reasons="row.logisticsExceptionReasons"
+        badge
+      />
       <el-tooltip v-if="customReasons.length" :content="customReasons.join('；')" placement="top">
-        <span class="custom-order-badge" tabindex="0" aria-label="需要申请定制">需定制</span>
+        <el-tag type="danger" size="small" tabindex="0" aria-label="需要申请定制">需定制</el-tag>
       </el-tooltip>
     </div>
     <span class="mono order-number-text">{{ value ?? '—' }}</span>
@@ -114,6 +108,11 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
       >风险地址</el-tag
     >
   </div>
+  <LogisticsStatus
+    v-else-if="field.key === 'logisticsStatus'"
+    :status="row.logisticsStatus"
+    :reasons="row.logisticsExceptionReasons"
+  />
   <template v-else-if="field.key === 'shopName'">
     <span>{{ value ?? '—' }}</span>
     <el-tag v-if="row.storeIsThirdParty" size="small" type="warning" style="margin-left: 4px"
@@ -265,15 +264,6 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
   justify-content: center;
   align-items: center;
   gap: 2px 5px;
-}
-.custom-order-badge {
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--el-color-danger-light-9);
-  color: var(--el-color-danger-dark-2);
-  font-size: 11px;
-  line-height: 16px;
-  white-space: nowrap;
 }
 .tracking-number-cell {
   display: flex;

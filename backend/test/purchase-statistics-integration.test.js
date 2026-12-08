@@ -170,3 +170,37 @@ test('真实HTTP四角色只读权限、未登录拒绝、渠道与非法日期�
     assert.equal(write.status, 404);
   }
 });
+
+test('SKU 销售排行合并跨订单件数和退货行，图片与统计服从店铺权限', async () => {
+  const { readSkuSales } = await import('../src/services/purchase-statistics/sku-sales.js');
+  for (const [index, sold] of [
+    [0, 3],
+    [2, 7],
+    [6, 20],
+  ]) {
+    const line = items[index];
+    await line.update({
+      quantity: sold,
+      productImage: index === 0 ? '/uploads/images/test.webp' : null,
+      returnInfo:
+        index === 0
+          ? {
+              lines: [
+                { status: '申请中', quantity: '2' },
+                { status: '已取消', quantity: 2 },
+              ],
+            }
+          : null,
+    });
+    await Purchase.update({ purchaseSku: ' DEMO-001 ' }, { where: { itemId: line.id } });
+  }
+  const [all] = await readSkuSales(users.admin);
+  assert.deepEqual(
+    [all.sku, all.sold, all.returns, all.returnRate, all.image],
+    ['DEMO-001', 10, 2, 0.2, '/uploads/images/test.webp'],
+  );
+  const [scoped] = await readSkuSales(users.operations);
+  assert.equal(scoped.sold, 3);
+  assert.equal(scoped.returns, 2);
+  await assert.rejects(readSkuSales({ role: 'externalPurchasing' }), /权限/);
+});

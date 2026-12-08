@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { customTrackingReview, scanEvidence, trackingStatus } from '../src/lib/custom-tracking.js';
+import {
+  customTrackingReview,
+  scanEvidence,
+  trackingStatus,
+  trackingSummary,
+} from '../src/lib/custom-tracking.js';
 const row = {
   platformOrderStatus: '已确认',
   trackingNumber: 'T12345',
@@ -274,4 +279,23 @@ test('WFS 履约跳过直接定制标记和到期提醒，仍提供待注册提�
       assert.equal(result.upcoming, null);
     }
   }
+});
+
+test('物流异常提示列出同时命中的原因，承运商未提供细节时显示通用原因', () => {
+  const scan = scanEvidence({
+    track_info: { latest_status: { status: 'Exception', sub_status: 'Exception_Returned' } },
+  });
+  Object.assign(scan, { apiError: true, count: 1, lastEventAt: boundary - 72 * 3600000 });
+  assert.deepEqual(trackingSummary({ scan }, boundary, row), {
+    logisticsStatus: '物流异常',
+    logisticsExceptionReasons: [
+      '17TRACK 轨迹查询失败',
+      '承运商报告包裹退回',
+      '物流轨迹已连续 72 小时未更新',
+    ],
+  });
+  assert.deepEqual(trackingSummary({ scan: { exception: true } }).logisticsExceptionReasons, [
+    '承运商报告包裹异常',
+  ]);
+  assert.deepEqual(trackingSummary({ scan: { delivered: true } }).logisticsExceptionReasons, []);
 });

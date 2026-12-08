@@ -1,6 +1,6 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { applyTrackingFilters } from './order-tracking-filter.js';
-import { scanEvidence, trackingStatus } from '../lib/custom-tracking.js';
+import { scanEvidence, trackingSummary } from '../lib/custom-tracking.js';
 import { config } from '../config.js';
 import { AppError, assert } from '../errors.js';
 import { getItem } from './orders.js';
@@ -414,7 +414,7 @@ export async function getTracking(itemId, user, options) {
   return {
     trackNo,
     shipments,
-    logisticsStatus: trackingStatus(record, started, item),
+    ...trackingSummary(record, started, item),
     ...deliveryDisplay(record, purchaseShipDate, history.get(historyCode)),
     carrierName: carrierLabel(record, trackNo),
     suggestedCarrier: carrier,
@@ -716,7 +716,7 @@ export async function listTrackingItems(query, user) {
         orderDate: item.orderDate,
         trackingNumber: item.purchase.trackingNumber,
         carrierName: carrierLabel(record, number),
-        logisticsStatus: trackingStatus(record, now, item),
+        ...trackingSummary(record, now, item),
         ...deliveryDisplay(
           record,
           item.purchase.purchaseShipDate,
