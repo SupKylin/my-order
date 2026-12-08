@@ -1,6 +1,6 @@
 import { Op, col } from 'sequelize';
 import { OrderItem, TrackingCarrier } from '../models.js';
-import { customTrackingReview, trackingStatus } from '../lib/custom-tracking.js';
+import { customTrackingReview, trackingSummary } from '../lib/custom-tracking.js';
 import { assert } from '../errors.js';
 
 export async function withTrackingReview(rows, now) {
@@ -15,7 +15,8 @@ export async function withTrackingReview(rows, now) {
   for (const row of rows) {
     const record = byNumber.get(row.trackingNumber?.trim());
     row.customTracking = customTrackingReview(row, record, now);
-    row.logisticsStatus = row.trackingNumber?.trim() ? trackingStatus(record, now, row) : null;
+    if (row.trackingNumber?.trim()) Object.assign(row, trackingSummary(record, now, row));
+    else row.logisticsStatus = null;
   }
   return rows;
 }

@@ -1,4 +1,5 @@
 <script setup>
+import LogisticsStatus from './LogisticsStatus.vue';
 import { computed, onMounted, ref, shallowRef } from 'vue';
 import { Refresh, Van } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
@@ -125,7 +126,12 @@ onMounted(load);
     </div>
     <dl class="tracking-delivery">
       <dt>物流状态</dt>
-      <dd>{{ lookupFailed ? '物流异常' : (result || item).logisticsStatus || '待查询' }}</dd>
+      <dd>
+        <LogisticsStatus
+          :status="lookupFailed ? '物流异常' : (result || item).logisticsStatus || '待查询'"
+          :reasons="lookupFailed ? [error] : (result || item).logisticsExceptionReasons"
+        />
+      </dd>
       <dt>预计送达时间</dt>
       <dd><DeliveryEstimate :estimate="(result || item).estimatedDelivery" /></dd>
       <dt>实际送达时间</dt>

@@ -401,6 +401,8 @@ test('同一签收单号按每笔订单收件地址判异常，列表、物流�
     const expected = line.city === 'Sherwood' ? '已送达' : '物流异常';
     const detail = await request('/api/orders/' + line.id + '/tracking', 'GET', null, admin);
     assert.equal(detail.data.logisticsStatus, expected);
+    const reasons = expected === '物流异常' ? ['实际送达地址与订单地址不一致'] : [];
+    assert.deepEqual(detail.data.logisticsExceptionReasons, reasons);
     for (const path of ['/api/orders', '/api/orders/tracking-items']) {
       const response = await request(
         path + '?q=' + number + '&logisticsStatus=' + encodeURIComponent(expected),
@@ -411,6 +413,7 @@ test('同一签收单号按每笔订单收件地址判异常，列表、物流�
       assert.equal(response.data.total, 1);
       assert.equal(response.data.rows[0].id, line.id);
       assert.equal(response.data.rows[0].logisticsStatus, expected);
+      assert.deepEqual(response.data.rows[0].logisticsExceptionReasons, reasons);
       if (path === '/api/orders')
         assert.deepEqual(response.data.rows[0].customTracking.reasons, []);
     }

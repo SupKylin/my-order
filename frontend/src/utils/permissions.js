@@ -3,6 +3,7 @@ const common = [
   '/external-purchase-orders',
   '/store-summary',
   '/purchase-statistics',
+  '/sku-sales',
   '/orders',
   '/tracking',
   '/purchase-after-sales',

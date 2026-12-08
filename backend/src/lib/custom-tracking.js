@@ -209,6 +209,7 @@ export function scanEvidence(entry) {
     count: distinct.size,
     lastEventAt,
     providerStatus: status || null,
+    providerSubStatus: subStatus || null,
     delivered: status === 'Delivered' || Boolean(actual || hasSignedEvent),
     shipDay: shipmentDay(info, all),
     partner,
@@ -233,14 +234,41 @@ function hasStalled(record, now) {
   );
 }
 
-export function trackingStatus(record, now = Date.now(), order) {
+function exceptionReasons(record, now, order) {
   const scan = record?.scan;
-  if (scan?.apiError || scan?.exception || scan?.providerStatus === 'Expired') return '物流异常';
-  if (deliveredAddressMismatch(order, record)) return '物流异常';
+  const reasons = [];
+  if (scan?.apiError) reasons.push('17TRACK 轨迹查询失败');
+  if (scan?.exception) {
+    const sub = scan.providerSubStatus || '';
+    if (/Refused|Rejected/i.test(sub)) reasons.push('承运商报告包裹被拒收');
+    else if (/Return/i.test(sub)) reasons.push('承运商报告包裹退回');
+    else if (scan.providerStatus === 'DeliveryFailure' || sub.startsWith('DeliveryFailure_'))
+      reasons.push('承运商报告投递失败');
+    else reasons.push('承运商报告包裹异常');
+  }
+  if (scan?.providerStatus === 'Expired') reasons.push('17TRACK 运单追踪已过期');
+  if (deliveredAddressMismatch(order, record)) reasons.push('实际送达地址与订单地址不一致');
+  if (hasStalled(record, now)) reasons.push('物流轨迹已连续 72 小时未更新');
+  return reasons;
+}
+
+export function trackingSummary(record, now = Date.now(), order) {
+  const logisticsExceptionReasons = exceptionReasons(record, now, order);
+  return {
+    logisticsStatus: logisticsExceptionReasons.length ? '物流异常' : normalTrackingStatus(record),
+    logisticsExceptionReasons,
+  };
+}
+
+export function trackingStatus(record, now, order) {
+  return trackingSummary(record, now, order).logisticsStatus;
+}
+
+function normalTrackingStatus(record) {
+  const scan = record?.scan;
   if (scan?.delivered || record?.delivery?.delivered) return '已送达';
   if (scan?.state === 'unregistered') return '待注册';
   if (scan?.state !== 'checked') return '待查询';
-  if (hasStalled(record, now)) return '物流异常';
   if (scan.count <= 1 || ['InfoReceived', 'NotFound'].includes(scan.providerStatus))
     return '待发货';
   if (scan.providerStatus || record?.delivery?.pickup || scan.count > 1) return '在途中';

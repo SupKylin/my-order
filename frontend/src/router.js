@@ -14,6 +14,11 @@ const router = createRouter({
     },
     { path: '/home', component: () => import('./views/Home.vue'), meta: { title: '首页' } },
     {
+      path: '/sku-sales',
+      component: () => import('./views/SkuSales.vue'),
+      meta: { title: '商品销售排行' },
+    },
+    {
       path: '/purchase-statistics',
       component: () => import('./views/PurchaseStatistics.vue'),
       meta: { title: '采购统计汇总' },
