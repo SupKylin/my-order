@@ -310,6 +310,8 @@ test('未匹配行的字段错误保留且不阻塞，匹配行错误仍阻塞�
   assert.equal(mixed.blockingErrorCount, 0);
   assert.equal(mixed.updated, 1);
   assert.equal(mixed.skipped, 2);
+  assert.deepEqual(mixed.failedOrderNumbers, ['NO-SUCH-ORDER']);
+  assert.equal(mixed.missingOrderNumberCount, 1);
   const result = await commitImport(mixed.id, actor, 'purchase');
   assert.equal(result.updated, 1);
   assert.equal(result.skipped, 2);
@@ -339,6 +341,7 @@ test('未匹配行的字段错误保留且不阻塞，匹配行错误仍阻塞�
     'purchase',
   );
   assert.ok(batch.blockingErrorCount > 0);
+  assert.deepEqual(batch.failedOrderNumbers, ['NO-SUCH-ORDER', 'PARTIAL-ERROR']);
   await assert.rejects(commitImport(batch.id, actor, 'purchase'), /存在错误行/);
   assert.equal((await Purchase.findOne({ where: { itemId: item.id } })).purchaseNote, '有效更新');
   const allSkipped = await commitImport(missing.id, actor, 'purchase');

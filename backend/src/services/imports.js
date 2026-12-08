@@ -303,6 +303,7 @@ export async function prepareImport(input, user, kind = 'legacy') {
       } else
         data.errors.push({
           row: row.rowNumber,
+          sourceId: row.sourceId,
           sourceName: row.sourceName,
           label: '采购字段',
           message: '本行没有可更新的采购字段',
@@ -345,6 +346,7 @@ export function previewResult(job) {
     added: rows.filter((r) => r.action === 'create').length,
     updated: rows.filter((r) => r.action === 'update').length,
     ...skippedResult(rows),
+    ...failedOrderNumbersResult(job),
     errorCount: job.errors.length,
     blockingErrorCount: blockingImportErrors(job).length,
     errors: job.errors.slice(0, 200),
@@ -356,6 +358,38 @@ export function previewResult(job) {
     purchaseChannel: job.templateSnapshot.purchaseChannel || null,
     createdAt: job.createdAt,
   };
+}
+
+/** 从完整预览汇总，不能使用已截断的错误表或商品明细；按文件及行定位。 */
+function failedOrderNumbersResult(job) {
+  const key = (source, row) => JSON.stringify([source || '', row]);
+  const byId = new Map();
+  const byName = new Map();
+  const failedRows = new Set(job.rows.filter((row) => row.action === 'missing'));
+  for (const row of job.rows) {
+    if (row.sourceId) byId.set(key(row.sourceId, row.rowNumber), row);
+    const nameKey = key(row.sourceName, row.rowNumber);
+    // 旧预览可能没有 sourceId；同名文件同行号有歧义时不猜测订单号。
+    byName.set(nameKey, byName.has(nameKey) ? null : row);
+  }
+  const unresolved = new Set();
+  for (const error of job.errors) {
+    const row = error.sourceId
+      ? byId.get(key(error.sourceId, error.row))
+      : byName.get(key(error.sourceName, error.row));
+    if (row) failedRows.add(row);
+    else unresolved.add(key(error.sourceId || error.sourceName, error.row));
+  }
+  const numbers = new Set();
+  let missingOrderNumberCount = unresolved.size;
+  // 按原文件和行顺序输出，同一报错行不会因多个字段错误重复计数。
+  for (const row of job.rows) {
+    if (!failedRows.has(row)) continue;
+    const number = String(row.patch.orderNumber ?? '').trim();
+    if (number) numbers.add(number);
+    else missingOrderNumberCount += 1;
+  }
+  return { failedOrderNumbers: [...numbers], missingOrderNumberCount };
 }
 
 /** 未匹配行的错误保留报告，但不阻塞；无法关联到行的错误继续阻塞旧预览。 */

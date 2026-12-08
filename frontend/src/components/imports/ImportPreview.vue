@@ -1,6 +1,7 @@
 <script setup>
 import { Check } from '@element-plus/icons-vue';
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
+import { ElMessage } from 'element-plus';
 import { useMeta } from '../../stores/meta';
 import SkippedImportRows from './SkippedImportRows.vue';
 const props = defineProps({
@@ -13,6 +14,42 @@ const meta = useMeta();
 const blockingErrorCount = computed(
   () => props.preview.blockingErrorCount ?? props.preview.errorCount,
 );
+const copying = ref(false);
+const failedOrderNumbers = computed(() => props.preview.failedOrderNumbers || []);
+async function copyFailedOrderNumbers() {
+  if (copying.value || !failedOrderNumbers.value.length) return;
+  copying.value = true;
+  const text = failedOrderNumbers.value.join('\n');
+  try {
+    let copied = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        // HTTP 站点或剪贴板权限受限时，沿用订单页面的复制回退方式。
+      }
+    }
+    if (!copied) {
+      const input = document.createElement('textarea');
+      input.value = text;
+      input.setAttribute('readonly', '');
+      input.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+      document.body.append(input);
+      try {
+        input.select();
+        if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
+      } finally {
+        input.remove();
+      }
+    }
+    ElMessage.success(`已复制 ${failedOrderNumbers.value.length} 个报错订单号`);
+  } catch {
+    ElMessage.error('复制失败，请检查浏览器剪贴板权限后重试');
+  } finally {
+    copying.value = false;
+  }
+}
 </script>
 <template>
   <div class="preview-stage">
@@ -30,6 +67,20 @@ const blockingErrorCount = computed(
           preview.errorCount
         }}</strong>
       </div>
+    </div>
+    <div v-if="kind === 'purchase'" class="preview-heading">
+      <el-button
+        :disabled="busy || !failedOrderNumbers.length"
+        :loading="copying"
+        @click="copyFailedOrderNumbers"
+        >批量复制报错订单号（{{ failedOrderNumbers.length }}）</el-button
+      >
+      <span class="muted">
+        包含全部文件的校验错误及跳过明细，去重后一行一个。
+        <template v-if="preview.missingOrderNumberCount">
+          {{ preview.missingOrderNumberCount }} 条记录无可用订单号，已跳过。
+        </template>
+      </span>
     </div>
     <el-alert
       v-if="preview.errorCount"
