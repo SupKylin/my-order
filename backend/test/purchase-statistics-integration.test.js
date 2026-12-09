@@ -117,7 +117,7 @@ test('历史固定、权限跟随当前所属店铺、渠道不影响顶部、�
     { where: { itemId: items[0].id } },
   );
   await capturePurchaseStatistics({ scheduledAt: boundary, now: boundary + 3600000 });
-  const ops = await readPurchaseStatistics({ channels: ['乙'] }, users.operations, boundary);
+  const ops = await readPurchaseStatistics({ channels: ['乙'] }, users.liuhong, boundary);
   assert.equal(ops.summary.total, 2);
   assert.equal(ops.summary.inProgress, 1);
   assert.equal(ops.rows.length, 1);
@@ -126,10 +126,10 @@ test('历史固定、权限跟随当前所属店铺、渠道不影响顶部、�
   assert.equal(admin.summary.total, 5);
   assert.equal(admin.total, 0);
   await Store.update({ ownerId: null }, { where: { systemStoreName: 'A' } });
-  const none = await readPurchaseStatistics({}, users.operations, boundary);
+  const none = await readPurchaseStatistics({}, users.liuhong, boundary);
   assert.equal(none.summary.total, 0);
   assert.deepEqual(none.channels, []);
-  await Store.update({ ownerId: users.operations.id }, { where: { systemStoreName: 'A' } });
+  await Store.update({ ownerId: users.liuhong.id }, { where: { systemStoreName: 'A' } });
 });
 test('失败整期回滚可重试、跨日只取最新整体、不补造多日前数据', async (t) => {
   const next = boundary + 86400000;
