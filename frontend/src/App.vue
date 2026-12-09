@@ -54,12 +54,14 @@ const menus = [
   { path: '/settings/order-statuses', label: '运营订单状态维护', icon: Setting },
   { path: '/settings/purchase-statuses', label: '采购状态维护', icon: Setting },
 ];
-const visibleMenus = computed(() => menus.filter((item) => canVisit(auth.user?.role, item.path)));
+const visibleMenus = computed(() =>
+  menus.filter((item) => canVisit(auth.user?.role, item.path, auth.user?.username)),
+);
 watch(
-  () => auth.user?.role,
-  (role, previous) => {
+  () => [auth.user?.role, auth.user?.username],
+  ([role, username], previous) => {
     // 首次恢复登录交给路由守卫，避免抢占用户直接打开的合法页面。
-    if (previous && role && !route.meta.public && !canVisit(role, route.path))
+    if (previous?.[0] && role && !route.meta.public && !canVisit(role, route.path, username))
       router.replace(landingPath(role));
   },
 );

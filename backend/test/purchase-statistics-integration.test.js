@@ -42,8 +42,20 @@ before(async () => {
   const passwordHash = await hashPassword('Stats-test-123');
   for (const role of ['admin', 'supervisor', 'purchasing', 'operations'])
     users[role] = await User.create({ username: role, displayName: role, role, passwordHash });
+  users.liuhong = await User.create({
+    username: 'liuhong',
+    displayName: 'liuhong',
+    role: 'operations',
+    passwordHash,
+  });
+  users.chenlin = await User.create({
+    username: 'chenlin',
+    displayName: 'chenlin',
+    role: 'supervisor',
+    passwordHash,
+  });
   await Store.bulkCreate([
-    { systemStoreName: 'A', walmartStoreName: 'A', ownerId: users.operations.id },
+    { systemStoreName: 'A', walmartStoreName: 'A', ownerId: users.liuhong.id },
     { systemStoreName: 'B', walmartStoreName: 'B' },
   ]);
   const order = await Order.create({ orderNumber: 'SAME-ORDER' });
@@ -139,13 +151,13 @@ test('失败整期回滚可重试、跨日只取最新整体、不补造多日�
     { skipped: true },
   );
 });
-test('真实HTTP四角色只读权限、未登录拒绝、渠道与非法日期参数', async () => {
+test('真实HTTP账号权限、未登录拒绝、渠道与非法日期参数', async () => {
   assert.equal((await fetch(base + '/purchase-statistics')).status, 401);
-  for (const role of Object.keys(users)) {
+  for (const [username] of Object.entries(users)) {
     const login = await fetch(base + '/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-      body: JSON.stringify({ username: role, password: 'Stats-test-123' }),
+      body: JSON.stringify({ username, password: 'Stats-test-123' }),
     });
     assert.equal(login.status, 200);
     const data = await login.json(),
@@ -153,6 +165,8 @@ test('真实HTTP四角色只读权限、未登录拒绝、渠道与非法日期�
     // 测试快照日期是未来；按服务端当前日期只测空范围及校验，服务层已覆盖快照权限。
     const r = await fetch(base + '/purchase-statistics', { headers: { cookie } });
     assert.equal(r.status, 200);
+    const skuSales = await fetch(base + '/purchase-statistics/sku-sales', { headers: { cookie } });
+    assert.equal(skuSales.status, ['admin', 'liuhong', 'chenlin'].includes(username) ? 200 : 403);
     const bad = await fetch(base + '/purchase-statistics?startDate=2026-02-30', {
       headers: { cookie },
     });
@@ -199,8 +213,9 @@ test('SKU 销售排行合并跨订单件数和退货行，图片与统计服从�
     [all.sku, all.sold, all.returns, all.returnRate, all.image],
     ['DEMO-001', 10, 2, 0.2, '/uploads/images/test.webp'],
   );
-  const [scoped] = await readSkuSales(users.operations);
+  const [scoped] = await readSkuSales(users.liuhong);
   assert.equal(scoped.sold, 3);
   assert.equal(scoped.returns, 2);
   await assert.rejects(readSkuSales({ role: 'externalPurchasing' }), /权限/);
+  await assert.rejects(readSkuSales({ role: 'admin', username: 'another-admin' }), /权限/);
 });

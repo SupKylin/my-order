@@ -113,7 +113,7 @@ router.beforeEach(async (to) => {
   if (!to.meta.public && !auth.user) return { path: '/login', query: { redirect: to.fullPath } };
   if (to.path === '/login' && auth.user) return landingPath(auth.user.role);
   if (!to.meta.public && auth.user) await useMeta().load(true);
-  if (!to.meta.public && auth.user && !canVisit(auth.user.role, to.path))
+  if (!to.meta.public && auth.user && !canVisit(auth.user.role, to.path, auth.user.username))
     return landingPath(auth.user.role);
 });
 window.addEventListener('auth-expired', () => {

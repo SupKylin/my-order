@@ -9,8 +9,9 @@ import {
 } from '../../frontend/src/utils/permissions.js';
 import { rolePermissions, requirePermission } from '../src/permissions.js';
 import { ROLES } from '../src/fields.js';
+import { readSkuSales } from '../src/services/purchase-statistics/sku-sales.js';
 
-test('五角色菜单及业务权限矩阵，未知角色关闭', () => {
+test('五角色菜单及业务权限矩阵，未知角色关闭', async () => {
   for (const role of Object.keys(ROLES)) {
     assert.ok(rolePermissions[role]);
     assert.equal(canVisit(role, '/external-purchase-orders'), true);
@@ -81,4 +82,10 @@ test('五角色菜单及业务权限矩阵，未知角色关闭', () => {
       (error) => error.status === 403,
     );
   }
+  for (const username of ['admin', 'liuhong', 'chenlin'])
+    assert.equal(canVisit('operations', '/sku-sales', username), true);
+  for (const username of ['supervisor', 'purchasing', 'operations', undefined])
+    assert.equal(canVisit('admin', '/sku-sales', username), false);
+  for (const username of ['supervisor', 'purchasing', 'operations', 'other-admin', undefined])
+    await assert.rejects(readSkuSales({ username, role: 'admin' }), { status: 403 });
 });

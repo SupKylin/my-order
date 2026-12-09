@@ -1,8 +1,12 @@
 import { Op, col } from 'sequelize';
 import { db, OrderItem, Purchase } from '../../models.js';
 import { allowedStoreNames, requirePermission } from '../../permissions.js';
+import { assert } from '../../errors.js';
+
+const skuSalesUsernames = new Set(['admin', 'liuhong', 'chenlin']);
 
 export async function readSkuSales(user) {
+  assert(skuSalesUsernames.has(user?.username), '当前账号没有此功能权限', 403);
   requirePermission(user, 'purchase-statistics');
   return db.transaction(async (transaction) => {
     const allowed = await allowedStoreNames(user, transaction);

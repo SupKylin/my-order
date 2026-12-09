@@ -3,7 +3,6 @@ const common = [
   '/external-purchase-orders',
   '/store-summary',
   '/purchase-statistics',
-  '/sku-sales',
   '/orders',
   '/tracking',
   '/purchase-after-sales',
@@ -29,7 +28,10 @@ const paths = {
     '/settings/purchase-statuses',
   ],
 };
-export function canVisit(role, path) {
+const skuSalesUsernames = new Set(['admin', 'liuhong', 'chenlin']);
+
+export function canVisit(role, path, username) {
+  if (path === '/sku-sales') return skuSalesUsernames.has(username);
   return role === 'admin' || Boolean(paths[role]?.includes(path));
 }
 export function canManageProcurement(role) {
