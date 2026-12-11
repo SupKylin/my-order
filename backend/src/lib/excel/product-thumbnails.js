@@ -1,42 +1,74 @@
 import { walmartImage } from '../product-image.js';
 import { thumbnailCache, thumbnailWorkers } from './thumbnail-cache.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import sharp from 'sharp';
+import { config } from '../../config.js';
 
-/** 复用缩略图数据及磁盘缓存；失败时保留可点击的原图链接。 */
+function imageValues(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string' || !value) return value ? [value] : [];
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed;
+  } catch {}
+  return [value];
+}
+
+/** 为导出读取完整图片；失败时保留可点击的原图链接。 */
 export function createProductThumbnails(workbook, cache = thumbnailCache) {
   const images = new Map();
+  const embedded = [];
   return {
-    async prepare(items, onProgress = () => {}) {
-      const urls = [
-        ...new Set(items.map((item) => walmartImage(item.productImage)).filter(Boolean)),
-      ].filter((url) => !images.has(url));
+    async prepare(items, imageFields, onProgress = () => {}) {
+      const sources = new Set();
+      for (const item of items) {
+        for (const key of imageFields) {
+          for (const source of imageValues(item[key])) sources.add(source);
+        }
+      }
+      const pending = [...sources].filter((source) => !images.has(source));
       let completed = 0;
-      onProgress(completed, urls.length);
-      await thumbnailWorkers(urls, async (url) => {
-        const buffer = await cache.get(url);
-        images.set(url, buffer);
-        onProgress(++completed, urls.length);
+      onProgress(completed, pending.length);
+      await thumbnailWorkers(pending, async (source) => {
+        let buffer = null;
+        const url = walmartImage(source);
+        if (url) buffer = cache.getOriginal ? await cache.getOriginal(url) : await cache.get(url);
+        else if (typeof source === 'string' && source.startsWith('/uploads/images/')) {
+          try {
+            const filename = path.basename(source);
+            buffer = await fs.readFile(path.join(config.storage, 'images', filename));
+          } catch { buffer = null; }
+        }
+        if (buffer) {
+          try {
+            const image = sharp(buffer, { limitInputPixels: 40000000, failOn: 'error' });
+            const { format } = await image.metadata();
+            // WPS 单元格图片对 WebP 支持不稳定，转为 PNG 只做无损格式转换，不缩放像素。
+            if (format === 'webp') buffer = await image.png().toBuffer();
+          } catch { buffer = null; }
+        }
+        images.set(source, buffer);
+        onProgress(++completed, pending.length);
       });
     },
-    add(sheet, row, column, value) {
-      const url = walmartImage(value);
-      if (!url) return;
-      const buffer = images.get(url);
+    async add(sheet, row, column, values) {
+      const list = imageValues(values);
+      if (!list.length) return;
       const cell = row.getCell(column);
-      if (!buffer) {
-        cell.value = { text: '图片加载失败，点击查看原图', hyperlink: url };
+      const available = list.map((source) => ({ source, buffer: images.get(source), url: walmartImage(source) })).filter((entry) => entry.buffer);
+      if (!available.length) {
+        const url = walmartImage(list[0]);
+        if (url) cell.value = { text: '图片加载失败，点击查看原图', hyperlink: url };
         return;
       }
-      cell.value = null;
-      cell.note = url;
-      row.height = 78;
-      // ExcelJS 4 的重复图片 ID 与超链接关系会冲突；每个单元格独立 ID，复用同一 Buffer。
-      const imageId = workbook.addImage({ buffer, extension: 'png' });
-      sheet.addImage(imageId, {
-        tl: { col: column - 1 + 0.03, row: row.number - 1 + 0.03 },
-        ext: { width: 96, height: 96 },
-        editAs: 'oneCell',
-        hyperlinks: { hyperlink: url, tooltip: '查看原图' },
-      });
+      // ExcelJS 会省略无值且无样式的单元格；保留临时路径值，打包阶段再替换为 DISPIMG 公式。
+      cell.value = available[0].url || available[0].source;
+      cell.note = list.join('\n');
+      row.height = Math.max(row.height || 15, 140);
+      const entry = available[0];
+      embedded.push({ row: row.number, column, url: entry.url || entry.source, buffer: entry.buffer });
     },
+    embedded,
   };
 }
