@@ -5,6 +5,30 @@ import { settlementSummary } from '../../utils/settlement-summary';
 import { PLATFORM_TIME_ZONE } from '../../utils/businessTime';
 const props = defineProps({ report: Object, thirdParty: Boolean });
 const today = computed(() => props.report?.today || '');
+const isCanada = computed(() => props.report?.marketplace === 'CA');
+const canadaPerformance = [
+  ['onTimeDeliveryRate', '准时送达率 · 90天', '%'],
+  ['promiseAccuracy', '实际与承诺配送差 · 90天', '天'],
+  ['cancellationRate', '取消率 · 90天', '%'],
+  ['sellerResponseRate', '回复率 · 30天', '%'],
+  ['contentScore', '内容评分', '分'],
+  ['priceMbScore', '价格竞争力 · 30天', '%'],
+  ['orders', '完成订单数 · 90天', ''],
+  ['activeDays', '活跃天数', '天'],
+];
+function canadaMetric(summary, key) {
+  if (!summary) return undefined;
+  const metric = summary.criteria?.[key];
+  return {
+    ...metric,
+    source: 'canadaSellerIncentives',
+    status: summary.status === 'error' ? 'error' : metric?.status || 'unavailable',
+    statusText: summary.status === 'error' ? undefined : metric?.statusText,
+    error: summary.status === 'error' ? summary.error : metric?.error,
+    fetchedAt: summary.fetchedAt,
+    nextRefreshDate: summary.nextRefreshDate,
+  };
+}
 const page = ref(1),
   pageSize = ref(20);
 const filtered = computed(() =>
@@ -127,6 +151,9 @@ function time(value) {
         在线 SKU、绩效及财务指标保留各自平台周期，每日 PST 00:00
         更新，不按订单筛选日期重算；悬停查看来源时间。
       </p>
+      <p v-if="isCanada" class="platform-period-note">
+        加拿大站使用 Pro Seller 计划的八项指标，考核口径与美国站不同；计划等级以平台返回为准。
+      </p>
       <div class="management-table-region">
         <el-table :data="visible" height="100%" row-key="id" empty-text="暂无可查看的店铺">
           <el-table-column label="店铺 / 所属账号" fixed="left" width="190">
@@ -161,7 +188,26 @@ function time(value) {
             ><template #default="{ row }"
               ><RemoteMetric :metric="row.remote.monthlyRefund" /></template
           ></el-table-column>
-          <el-table-column label="店铺绩效 · 卖家责任口径">
+          <el-table-column v-if="isCanada" label="加拿大 Pro Seller 计划">
+            <el-table-column label="计划等级" width="200">
+              <template #default="{ row }"
+                ><RemoteMetric :metric="row.remote.canadaPerformance"
+              /></template>
+            </el-table-column>
+            <el-table-column
+              v-for="[key, label, unit] in canadaPerformance"
+              :key="key"
+              :label="label"
+              width="175"
+            >
+              <template #default="{ row }"
+                ><RemoteMetric
+                  :metric="canadaMetric(row.remote.canadaPerformance, key)"
+                  :unit="unit"
+              /></template>
+            </el-table-column>
+          </el-table-column>
+          <el-table-column v-else label="店铺绩效 · 卖家责任口径">
             <el-table-column
               v-for="[key, label] in performance"
               :key="key"

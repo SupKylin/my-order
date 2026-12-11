@@ -13,6 +13,7 @@
 - 进入页面或点击“刷新统计”时，按数据库最新订单和采购信息重新计算，不直接请求 Walmart，也不自动轮询。在线 SKU、绩效及财务数据仍读取每日平台快照；平台快照缺失或过期不影响订单实时统计。
 - 概况页顶部“待结算金额汇总（USD）”跨分页汇总当前账号有权限且符合已查询条件的全部店铺。未获取金额不按零计入，并显示未获取店铺数；沿用历史快照或接口失败后保留的金额时显示历史金额店铺数。全部未获取时显示“—”。金额按美元分精确累加，保留负余额。
 - “上期平台已支付金额（USD）”取最近已结束报表的 PaymentSummary / `Total Payable`，不再验证 `Transaction Description`，也不要求 `Deposited in account`。展示账期起止及报表日期，不代表银行到账。金额缺失或非USD仍明确提示；更晚报表获取失败时不拿更早账期冒充上期。相同支付汇总记录去重。
+- 加拿大店铺的在线 SKU 使用 Global `GET /v3/items/count?status=PUBLISHED`，读取 `PUBLISHED` 响应字段。加拿大当月退款按 Global Returns 创建时间范围查询，分别覆盖自营与 WFS，并按 `REFUND_COMPLETED` 事件落月；金额币种必须为 CAD。官方文档把 Payment Statement、Recon/Available Recon Reports 和 Seller Performance APIs 标注为 US only；加拿大结算、上期支付及绩效显示不可用，不套用美国 USD 解析器。
 
 ## 周／月利润统计（2026-11-09）
 
@@ -70,7 +71,32 @@
 
 ## Walmart 指标
 
-全部使用已有店铺密钥和服务端 Walmart 客户端，只调用只读接口，不调用确认订单或修改商品接口。
+2026-12-11 官方文档核实：[SKU 状态计数（Global）](https://developer.walmart.com/global-marketplace/reference/getcountbystatus)、[付款报表（US only）](https://developer.walmart.com/global-marketplace/reference/getpartnerstatement-1)、[Recon（US only）](https://developer.walmart.com/global-marketplace/docs/recon-report)、[Seller Performance API（US only）](https://developer.walmart.com/global-marketplace/docs/seller-performance-api-endpoints)。请求头枚举包含 `ca` 不代表每个端点均支持加拿大，须以端点的 Market availability 为准。本次未完成真实加拿大账号联调，本地 MySQL 连接被拒绝；模拟测试不能证明店铺实际权限和响应。
+
+全部使用已有店铺密钥和服务端 Walmart 客户端，只调用只读接口，不调用确认订单或修改商品接口。加拿大站在线 SKU 使用 Global 状态计数接口，退款按 Walmart Canada 创建时间查询并单独覆盖 WFS；加拿大财务报表仍无已核实的等效接口；加拿大绩效改用下述独立 Pro Seller 数据源。
+
+### 加拿大 Pro Seller 适配（本地待发布）
+
+加拿大站单独调用 `GET /v3/insights/sellerIncentives`，请求头为 `WM_MARKET: ca` 和 `WM_GLOBAL_VERSION: 3.1`。接口明确支持 CA；返回 `payload.currentTier`、`eligibleTier`、`nextRefreshDate`、`criteriaMetadata`、`criteriaTier` 和 `rewards`。页面展示独立八项计划指标，不映射为美国的八项卖家责任率。一次请求读取全部指标，不逐项请求。
+
+| 加拿大字段           | 显示指标与周期                     |
+| -------------------- | ---------------------------------- |
+| `onTimeDeliveryRate` | 准时送达率，90 天，原值百分数      |
+| `promiseAccuracy`    | 实际与承诺配送差，90 天，原值天数  |
+| `cancellationRate`   | 取消率，90 天，原值百分数          |
+| `sellerResponseRate` | 48 小时内回复率，30 天，原值百分数 |
+| `contentScore`       | 已发布商品的内容评分               |
+| `priceMbScore`       | 价格竞争力，30 天                  |
+| `orders`             | 完成订单数，滚动 90 天             |
+| `activeDays`         | 活跃天数                           |
+
+这些指标均来自接口，不从本地订单推算。计划等级、各项达标等级、奖励启用状态和下次等级刷新日期保留平台值，不硬编码等级或门槛。缺失或非法数值显示不可用，其余有效项仍展示；整体标记 partial 并在当日有限重试。请求失败保留本市场历史值和原采集时间并标明更新失败。加拿大快照来源版本独立更新，上线后旧加拿大快照失效并重新采集，美国快照不变。无新增数据库表或依赖。
+
+核验来源：[Global Pro Seller API](https://developer.walmart.com/global-marketplace/reference/getsellerincentivesinfo)、[接口指南](https://developer.walmart.com/global-marketplace/docs/get-sellers-pro-seller-tier-status-and-reward-details)、[加拿大 Pro Seller 规则（2026-10-20 更新）](https://marketplacelearn.walmart.com/ca/guides/pro-seller-overview?locale=en-CA)、[官方市场映射说明](https://developer.walmart.com/ca-marketplace/docs/market-specific-to-global-api-mapping)。文档存在版本差异：API 介绍仍称加拿大单一等级，而最新加拿大业务页已列多等级；`criteriaMetadata` 父节点与子字段市场标注也不一致。因此解析实际返回字段，不假定 CA 一定返回全部八项，不将示例当成真实账号联调结果。
+
+加拿大待结算金额、上期支付和财务净退款仍不可用；Pro Seller 的奖励字段不是结算金额。CAD 订单金额及 USD 采购结算汇率快照规则不变。本地 59 项相关模拟测试和前端构建已通过；真实加拿大账号响应尚未联调。
+
+### 美国 Seller Performance 和财务接口
 
 | 指标                      | 接口及返回字段                                                                                                                                                  |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -88,7 +114,7 @@
 | 未收到商品率（60 天）     | `GET /v3/insights/performance/itemNotReceived/summary?reportDuration=60` → `payload.cumulativeRate`                                                             |
 | 货运延误率（30 天）       | `GET /v3/insights/performance/lateShipment/summary?reportDuration=30&shippingMethod=ALL_METHODS` → `payload.cumulativeRate`                                     |
 
-所有绩效主值均为卖家责任口径：优先读取 `sellerAccountableRate`；没有独立责任率且没有 `overallRate` 时，读取单一 `cumulativeRate`。返回整体率但未返回可区分的卖家责任率时，提示数据不可用，不拿整体率或 0 替代。`lateShipment` 按官方比例示例乘 100 转为百分数，其他接口保留百分数值；不按数值是否小于 1 猜单位。每列标注各自的统计周期。
+美国八项绩效主值均为卖家责任口径：优先读取 `sellerAccountableRate`；没有独立责任率且没有 `overallRate` 时，读取单一 `cumulativeRate`。返回整体率但未返回可区分的卖家责任率时，提示数据不可用，不拿整体率或 0 替代。`lateShipment` 按官方比例示例乘 100 转为百分数，其他接口保留百分数值；不按数值是否小于 1 猜单位。每列标注各自的统计周期。
 
 首页、店铺汇总内的统计时间和接口获取时间按 PST 显示；平台只返回日期时保留原日期，不自行变换平台报表周期。绩效悬停显示平台标准、风险评估、平台报表时间和本系统获取时间；不自行改写平台给出的风险等级。待结算金额展示 `lastUpdatedDate` 和 `scheduledSettlementDate`；上期支付展示实际账期起止和报表日期，非银行到账确认。
 
