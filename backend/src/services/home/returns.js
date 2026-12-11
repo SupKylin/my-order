@@ -1,4 +1,5 @@
 import { amountText, amountUnits, pstDay } from './statistics.js';
+import { WALMART_ORDER_START_MS } from '../walmart/order-range.js';
 
 export const RETURNS_VERSION = 2;
 const DAY = 86400000;
@@ -6,8 +7,8 @@ const origin = 'https://marketplace.walmartapis.com';
 function requireData(condition, message) {
   if (!condition) throw new Error(message);
 }
-function money(value) {
-  requireData(value?.currencyUnit === 'USD', '退款金额缺失或币种不是 USD');
+function money(value, currency) {
+  requireData(value?.currencyUnit === currency, `退款金额缺失或币种不是 ${currency}`);
   requireData(value.currencyAmount != null, '退款金额缺失');
   return amountUnits(value.currencyAmount);
 }
@@ -30,7 +31,7 @@ export function refundMonth(now = Date.now()) {
 }
 
 /** 不按客户订单号合并：一个订单可以有多个退货单，金额只在对应完成明细上累计。 */
-export function calculateReturns(records, now = Date.now()) {
+export function calculateReturns(records, now = Date.now(), currency = 'USD') {
   const { start } = refundMonth(now);
   let total = 0n,
     completedLines = 0,
@@ -88,7 +89,7 @@ export function calculateReturns(records, now = Date.now()) {
         requireData(inMonth.length === events.size, '跨月分次退款缺少本月独立金额');
         const totals = (line.chargeTotals || []).filter((t) => t.name === 'lineTotal');
         requireData(totals.length === 1, '退款明细缺少唯一含税总额');
-        total += money(totals[0].value);
+        total += money(totals[0].value, currency);
         completedLines++;
       } catch (error) {
         unverifiedLines++;
@@ -116,73 +117,104 @@ export async function fetchMonthlyReturns(client, previous, now = new Date()) {
     source: 'returns',
     periodStart: range.periodStart,
     periodEnd: range.periodEnd,
+    currency: client.currency || 'USD',
     attemptedAt: now.toISOString(),
   };
+  const currency = client.currency || 'USD';
   try {
     const records = new Map();
     let pages = 0;
-    for (let start = range.start; start <= Number(now); start += 7 * DAY) {
-      const params = new URLSearchParams({
-        returnLastModifiedStartDate: new Date(start).toISOString(),
-        returnLastModifiedEndDate: new Date(Math.min(start + 7 * DAY, Number(now))).toISOString(),
-        limit: '50',
-      });
-      let path = `/v3/returns?${params}`,
-        expected = null;
-      const visited = new Set(),
-        windowIds = new Set();
-      while (path) {
-        requireData(!visited.has(path) && ++pages <= 100, '退款分页重复或超出安全上限');
-        visited.add(path);
-        const body = await client.request(path);
-        requireData(Array.isArray(body?.returnOrders), '退款列表响应格式无效');
-        const count = body.meta?.totalCount;
-        requireData(
-          count != null && /^\d+$/.test(String(count)) && Number.isSafeInteger(Number(count)),
-          '退款列表缺少有效总条数',
-        );
-        if (expected == null) expected = Number(count);
-        requireData(expected === Number(count), '退款列表在分页期间发生变化，请重试');
-        for (const row of body.returnOrders) {
+    // 加拿大 Global Returns 按创建时间查询，并需分别查询 WFS 与自营履约；
+    // 每次从系统接收起点回查，才能捕捉旧退货在本月刚完成的退款。
+    const canada = client.marketplace === 'CA';
+    const windowStart = canada ? WALMART_ORDER_START_MS : range.start;
+    const windowDays = canada ? 31 : 7;
+    for (let start = windowStart; start <= Number(now); start += windowDays * DAY) {
+      const end = Math.min(start + windowDays * DAY, Number(now));
+      const queries = canada ? [false, true] : [false];
+      for (const wfs of queries) {
+        const params = new URLSearchParams({
+          ...(canada
+            ? {
+                returnCreationStartDate: new Date(start).toISOString(),
+                returnCreationEndDate: new Date(end).toISOString(),
+                ...(wfs ? { isWFSEnabled: 'Y' } : {}),
+              }
+            : {
+                returnLastModifiedStartDate: new Date(start).toISOString(),
+                returnLastModifiedEndDate: new Date(end).toISOString(),
+              }),
+          limit: canada ? '100' : '50',
+        });
+        let path = `/v3/returns?${params}`,
+          expected = null;
+        const visited = new Set(),
+          windowIds = new Set();
+        while (path) {
+          requireData(!visited.has(path) && ++pages <= 100, '退款分页重复或超出安全上限');
+          visited.add(path);
+          const body = await client.request(path);
+          requireData(Array.isArray(body?.returnOrders), '退款列表响应格式无效');
+          const count = body.meta?.totalCount;
           requireData(
-            row.returnOrderId != null && String(row.returnOrderId).trim(),
-            '退款记录缺少退货单号',
+            count != null && /^\d+$/.test(String(count)) && Number.isSafeInteger(Number(count)),
+            '退款列表缺少有效总条数',
           );
-          const id = String(row.returnOrderId);
-          // 仅保留计算所需字段，不缓存姓名、地址或整个响应。
-          const compact = {
-            returnOrderId: id,
-            totalRefundAmount: row.totalRefundAmount,
-            returnOrderLines: row.returnOrderLines?.map((l) => ({
-              returnOrderLineNumber: l.returnOrderLineNumber,
-              quantity: l.quantity,
-              refundedQty: l.refundedQty,
-              currentRefundStatus: l.currentRefundStatus,
-              currentTrackingStatuses: l.currentTrackingStatuses,
-              chargeTotals: l.chargeTotals,
-            })),
-          };
+          if (expected == null) expected = Number(count);
+          requireData(expected === Number(count), '退款列表在分页期间发生变化，请重试');
+          for (const row of body.returnOrders) {
+            requireData(
+              row.returnOrderId != null && String(row.returnOrderId).trim(),
+              '退款记录缺少退货单号',
+            );
+            const id = String(row.returnOrderId);
+            // 仅保留计算所需字段，不缓存姓名、地址或整个响应。
+            const compact = {
+              returnOrderId: id,
+              totalRefundAmount: row.totalRefundAmount,
+              returnOrderLines: row.returnOrderLines?.map((l) => ({
+                returnOrderLineNumber: l.returnOrderLineNumber,
+                quantity: l.quantity,
+                refundedQty: l.refundedQty,
+                currentRefundStatus: l.currentRefundStatus,
+                currentTrackingStatuses: l.currentTrackingStatuses,
+                chargeTotals: l.chargeTotals,
+              })),
+            };
+            requireData(
+              !records.has(id) || JSON.stringify(records.get(id)) === JSON.stringify(compact),
+              '同一退款记录在查询期间发生变化，请重试',
+            );
+            records.set(id, compact);
+            windowIds.add(id);
+          }
+          const cursor = body.meta?.nextCursor || (canada && body.meta?.nextCursorMark);
+          if (!cursor) {
+            requireData(windowIds.size === expected, '退款分页未完整获取');
+            break;
+          }
+          const next = new URL(
+            cursor.startsWith('?')
+              ? `/v3/returns${cursor}`
+              : cursor.startsWith('/') || /^https?:/i.test(cursor)
+                ? cursor
+                : `/v3/returns?${new URLSearchParams({ [canada ? 'cursor' : 'nextCursor']: cursor })}`,
+            origin,
+          );
           requireData(
-            !records.has(id) || JSON.stringify(records.get(id)) === JSON.stringify(compact),
-            '同一退款记录在查询期间发生变化，请重试',
+            next.origin === origin && next.pathname === '/v3/returns',
+            '退款分页地址无效',
           );
-          records.set(id, compact);
-          windowIds.add(id);
+          for (const [key, value] of params) next.searchParams.set(key, value);
+          path = next.pathname + next.search;
         }
-        const cursor = body.meta?.nextCursor;
-        if (!cursor) {
-          requireData(windowIds.size === expected, '退款分页未完整获取');
-          break;
-        }
-        const next = new URL(cursor.startsWith('?') ? `/v3/returns${cursor}` : cursor, origin);
-        requireData(next.origin === origin && next.pathname === '/v3/returns', '退款分页地址无效');
-        for (const [key, value] of params) next.searchParams.set(key, value);
-        path = next.pathname + next.search;
       }
+      if (start + windowDays * DAY >= Number(now)) break;
     }
     return {
       ...base,
-      ...calculateReturns([...records.values()], now),
+      currency,
+      ...calculateReturns([...records.values()], now, currency),
       fetchedAt: now.toISOString(),
       asOf: now.toISOString(),
       recordCount: records.size,
@@ -191,11 +223,17 @@ export async function fetchMonthlyReturns(client, previous, now = new Date()) {
     const historical =
       previous?.version === RETURNS_VERSION &&
       previous?.periodStart === range.periodStart &&
+      (previous.currency || 'USD') === currency &&
       previous?.value != null;
     return {
       ...base,
       ...(historical
-        ? { value: previous.value, fetchedAt: previous.fetchedAt, asOf: previous.asOf }
+        ? {
+            value: previous.value,
+            currency: previous.currency || currency,
+            fetchedAt: previous.fetchedAt,
+            asOf: previous.asOf,
+          }
         : {}),
       status: 'error',
       statusText: historical ? '历史金额 · 更新失败' : '接口请求失败',
@@ -224,6 +262,7 @@ export function monthlyReturnsMetric(cache, now = Date.now()) {
     periodStart: range.periodStart,
     periodEnd: range.periodEnd,
     value,
+    currency: cache.currency || 'USD',
     status,
     statusText,
     error,

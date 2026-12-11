@@ -1,3 +1,4 @@
+import { fetchCanadaPerformance } from './canada.js';
 import { SELLER_REFUND_VERSION } from './seller-refund.js';
 import { WalmartClient } from '../walmart/client.js';
 import { fetchReconciliation, RECON_VERSION } from './reconciliation.js';
@@ -76,22 +77,23 @@ export async function fetchRemoteMetrics(
 ) {
   const result = { financeFormat: 2, returnsVersion: RETURNS_VERSION };
   const requests = new Map();
-  if (store.marketplace === 'CA') {
-    const unsupported = {
-      status: 'unavailable',
-      statusText: '加拿大站暂不可用',
-      error: '加拿大站绩效及财务报表尚未适配，不使用美国站报表或将缺失金额记为0',
-    };
-    return {
-      ...result,
-      ...Object.fromEntries(Object.keys(REMOTE_METRICS).map((key) => [key, { ...unsupported }])),
-      monthlyReturns: { ...unsupported, version: RETURNS_VERSION, ...refundMonth(now) },
-      reconciliation: { ...unsupported, version: RECON_VERSION },
-    };
-  }
+  const isCanada = store.marketplace === 'CA';
+  const unsupported = {
+    status: 'unavailable',
+    statusText: '加拿大站暂不可用',
+    error: '加拿大站尚无已核实的对应报表接口，不使用美国站数据或将缺失金额记为0',
+  };
   // 同一店铺串行复用 token；外层限制同时更新的店铺数量，避免突发请求。
   for (const [key, path] of Object.entries(REMOTE_METRICS)) {
-    if (retryOnly && previous[key]?.status === 'ok') {
+    if (isCanada && key !== 'publishedSku') {
+      result[key] = { ...unsupported };
+      continue;
+    }
+    if (
+      retryOnly &&
+      (previous[key]?.status === 'ok' ||
+        (previous[key]?.status === 'unavailable' && !(isCanada && key === 'publishedSku')))
+    ) {
       result[key] = previous[key];
       continue;
     }
@@ -122,20 +124,27 @@ export async function fetchRemoteMetrics(
       };
     }
   }
+  if (isCanada)
+    result.canadaPerformance =
+      retryOnly && previous.canadaPerformance?.status === 'ok'
+        ? previous.canadaPerformance
+        : await fetchCanadaPerformance(client, previous.canadaPerformance, now);
   result.monthlyReturns =
     retryOnly &&
     previous.monthlyReturns?.version === RETURNS_VERSION &&
     previous.monthlyReturns?.periodStart === refundMonth(now).periodStart &&
+    (previous.monthlyReturns?.currency || 'USD') === (isCanada ? 'CAD' : 'USD') &&
     previous.monthlyReturns.status === 'ok'
       ? previous.monthlyReturns
       : await fetchMonthlyReturns(client, previous.monthlyReturns, now);
-  result.reconciliation =
-    retryOnly &&
-    previous.reconciliation?.version === RECON_VERSION &&
-    previous.reconciliation.status === 'ok' &&
-    Object.values(previous.reconciliation.reports || {}).every(
-      (r) => r.financeFormat === 2 && r.sellerRefundVersion === SELLER_REFUND_VERSION,
-    )
+  result.reconciliation = isCanada
+    ? { ...unsupported, version: RECON_VERSION }
+    : retryOnly &&
+        previous.reconciliation?.version === RECON_VERSION &&
+        previous.reconciliation.status === 'ok' &&
+        Object.values(previous.reconciliation.reports || {}).every(
+          (r) => r.financeFormat === 2 && r.sellerRefundVersion === SELLER_REFUND_VERSION,
+        )
       ? previous.reconciliation
       : await fetchReconciliation(client, previous.reconciliation, now);
   return result;

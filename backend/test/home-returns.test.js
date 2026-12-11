@@ -33,6 +33,24 @@ const response = (rows, total = rows.length, cursor) => ({
   returnOrders: rows,
 });
 
+test('加拿大退款接口失败时不复用美元历史金额', async () => {
+  const client = {
+    marketplace: 'CA',
+    currency: 'CAD',
+    async request() {
+      throw new Error('offline');
+    },
+  };
+  const result = await fetchMonthlyReturns(
+    client,
+    { version: 2, periodStart: '2026-11-01', currency: 'USD', value: '100.00' },
+    now,
+  );
+  assert.equal(result.status, 'error');
+  assert.equal(result.currency, 'CAD');
+  assert.equal(result.value, undefined);
+});
+
 test('含税退款以完成时间归月，旧订单可计入；申请中不计入，PST月边界准确', () => {
   const pending = {
     ...line(2),
@@ -176,6 +194,33 @@ test('缺失时间或金额等异常只跳过该明细，同单其他有效金�
     assert.match(result.statusText, /已跳过 1 条/);
     assert.equal(calculateReturns([record('only-invalid', [bad])], now).value, undefined);
   }
+});
+
+test('加拿大月退款按 CAD 校验，按创建时间分别读取自营和 WFS 退货', async () => {
+  const calls = [];
+  const result = await fetchMonthlyReturns(
+    {
+      marketplace: 'CA',
+      currency: 'CAD',
+      request: async (path) => {
+        calls.push(path);
+        return response([], 0);
+      },
+    },
+    undefined,
+    now,
+  );
+  assert.equal(result.status, 'ok');
+  assert.equal(result.currency, 'CAD');
+  assert.equal(result.value, '0.00');
+  assert.ok(calls.length >= 4);
+  assert.ok(calls.every((path) => path.includes('returnCreationStartDate=')));
+  assert.ok(calls.some((path) => path.includes('isWFSEnabled=Y')));
+  assert.ok(calls.every((path) => !path.includes('returnLastModifiedStartDate=')));
+  assert.equal(calculateReturns([record('cad', [line()])], now, 'CAD').status, 'partial');
+  const cad = line();
+  cad.chargeTotals[0].value.currencyUnit = 'CAD';
+  assert.equal(calculateReturns([record('cad-ok', [cad])], now, 'CAD').value, '69.86');
 });
 test('分页跨页去重，查询带完整修改时间范围，返回数据不含原始记录', async () => {
   const paths = [];

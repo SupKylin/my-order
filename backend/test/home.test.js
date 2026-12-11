@@ -172,6 +172,65 @@ test('单指标失败保留历史值及时间，其他接口正常采集，重�
   await fetchRemoteMetrics({}, result, { client, retryOnly: true, now: new Date(now) });
   assert.equal(calls, 1);
 });
+test('加拿大在线 SKU 与 Pro Seller 走 Global 接口，不调用美国绩效与财务接口', async () => {
+  const paths = [];
+  const client = {
+    marketplace: 'CA',
+    currency: 'CAD',
+    async request(path) {
+      paths.push(path);
+      if (path === '/v3/items/count?status=PUBLISHED') return { PUBLISHED: 2 };
+      if (path === '/v3/insights/sellerIncentives')
+        return {
+          status: 'OK',
+          payload: {
+            currentTier: 'Pro Seller',
+            criteriaMetadata: {
+              onTimeDeliveryRate: 93,
+              cancellationRate: 0,
+              sellerResponseRate: 92,
+              promiseAccuracy: 2.5,
+              contentScore: 70,
+              priceMbScore: 80,
+              orders: 25,
+              activeDays: 95,
+            },
+          },
+        };
+      if (path.startsWith('/v3/returns?')) return { meta: { totalCount: 0 }, returnOrders: [] };
+      throw new Error(`不应请求加拿大站未适配的接口：${path}`);
+    },
+  };
+  const result = await fetchRemoteMetrics(
+    { marketplace: 'CA' },
+    {},
+    { client, now: new Date(now) },
+  );
+  assert.equal(result.publishedSku.value, 2);
+  assert.equal(result.publishedSku.status, 'ok');
+  assert.equal(result.settlement.status, 'unavailable');
+  assert.equal(result.otd.status, 'unavailable');
+  assert.equal(result.canadaPerformance.status, 'ok');
+  assert.equal(result.canadaPerformance.criteria.onTimeDeliveryRate.value, 93);
+  assert.equal(result.canadaPerformance.criteria.cancellationRate.value, 0);
+  assert.ok(paths.includes('/v3/items/count?status=PUBLISHED'));
+  assert.ok(
+    paths.every(
+      (path) =>
+        path === '/v3/items/count?status=PUBLISHED' ||
+        path === '/v3/insights/sellerIncentives' ||
+        path.startsWith('/v3/returns?'),
+    ),
+  );
+  assert.equal(paths.filter((path) => path === '/v3/insights/sellerIncentives').length, 1);
+  paths.length = 0;
+  await fetchRemoteMetrics({ marketplace: 'CA' }, result, {
+    client,
+    now: new Date(now),
+    retryOnly: true,
+  });
+  assert.deepEqual(paths, []);
+});
 test('每日更新及重启补做、失败有限重试、更换密钥失效', () => {
   const store = { systemStoreName: 'A', clientId: 'id', clientSecret: 'secret' };
   const remote = Object.fromEntries(
@@ -189,6 +248,31 @@ test('每日更新及重启补做、失败有限重试、更换密钥失效', ()
     remote,
   };
   assert.equal(snapshotDue(snapshot, store, now), false);
+  const canadaStore = { ...store, marketplace: 'CA' };
+  const oldCanadaSnapshot = {
+    ...snapshot,
+    sourceKey: snapshotSource(canadaStore),
+    attempts: 3,
+    remote: {
+      ...Object.fromEntries(
+        Object.keys(REMOTE_METRICS).map((key) => [key, { status: 'unavailable' }]),
+      ),
+      publishedSku: { status: 'unavailable' },
+      returnsVersion: 2,
+      monthlyReturns: { status: 'ok', version: 2 },
+      reconciliation: { status: 'unavailable', version: 2 },
+    },
+  };
+  assert.equal(snapshotDue(oldCanadaSnapshot, canadaStore, now), true);
+  const canadaSnapshot = {
+    ...snapshot,
+    sourceKey: snapshotSource(canadaStore),
+    remote: { ...remote, canadaPerformance: { status: 'partial' } },
+  };
+  assert.equal(snapshotDue(canadaSnapshot, canadaStore, now), false);
+  assert.equal(snapshotDue(canadaSnapshot, canadaStore, now + 15 * 60000), true);
+  canadaSnapshot.attempts = 3;
+  assert.equal(snapshotDue(canadaSnapshot, canadaStore, now + 15 * 60000), false);
   // 北京时间已跨日时不能提前生成下一天；PST 午夜才重新统计。
   assert.equal(snapshotDue(snapshot, store, now + 8 * 3600000), false);
   assert.equal(snapshotDue(snapshot, store, now + 86400000 - 1), false);

@@ -31,13 +31,20 @@ export function snapshotDue(snapshot, store, now = Date.now()) {
     snapshot.remote?.returnsVersion !== RETURNS_VERSION
   )
     return true;
+  // 旧版加拿大快照曾将在线 SKU 标为 unavailable；Global 端点现已确认可用，
+  // 需要立即刷新旧值，即使当天已完成过其他尚不可用指标的重试。
+  if (store.marketplace === 'CA' && snapshot.remote?.publishedSku?.status === 'unavailable')
+    return true;
   return (
     snapshot.attempts < 3 &&
     Number(now) - new Date(snapshot.attemptedAt).getTime() >= 15 * 60000 &&
-    (Object.keys(REMOTE_METRICS).some((key) => snapshot.remote?.[key]?.status !== 'ok') ||
+    (Object.keys(REMOTE_METRICS).some(
+      (key) => !['ok', 'unavailable'].includes(snapshot.remote?.[key]?.status),
+    ) ||
+      (store.marketplace === 'CA' && snapshot.remote?.canadaPerformance?.status !== 'ok') ||
       snapshot.remote?.monthlyReturns?.status !== 'ok' ||
       snapshot.remote?.reconciliation?.version !== RECON_VERSION ||
-      snapshot.remote?.reconciliation?.status !== 'ok' ||
+      !['ok', 'unavailable'].includes(snapshot.remote?.reconciliation?.status) ||
       Object.values(snapshot.remote?.reconciliation?.reports || {}).some(
         (r) => r.financeFormat !== 2 || r.sellerRefundVersion !== SELLER_REFUND_VERSION,
       ))
@@ -188,6 +195,13 @@ export async function updateStoreSnapshot(
   }
   remote.financeFormat = 2;
   remote.returnsVersion = RETURNS_VERSION;
+  if (store.marketplace === 'CA' && !remote.canadaPerformance)
+    remote.canadaPerformance = {
+      ...(sameSource ? previous.remote?.canadaPerformance : {}),
+      source: 'canadaSellerIncentives',
+      status: 'error',
+      error: '加拿大 Pro Seller 数据采集失败，请检查店铺密钥配置',
+    };
   if (!remote.monthlyReturns)
     remote.monthlyReturns = {
       ...monthlyReturnsMetric(sameSource ? previous.remote?.monthlyReturns : null, now),
@@ -256,10 +270,19 @@ export async function readHome(user, now = Date.now(), query = {}) {
           measuredAt,
           metrics: metrics.get(store.id),
           remote: {
+            ...(marketplace === 'CA' && snapshot?.remote?.canadaPerformance
+              ? { canadaPerformance: snapshot.remote.canadaPerformance }
+              : {}),
             ...(snapshot
               ? {
-                  previousPayment: storeFinance(snapshot.remote?.reconciliation, now)
-                    .previousPayment,
+                  previousPayment:
+                    marketplace === 'CA'
+                      ? {
+                          status: 'unavailable',
+                          statusText: '加拿大站财务报表暂不可用',
+                          error: '尚未核实加拿大站官方结算报表接口，不以 CAD 假充 USD',
+                        }
+                      : storeFinance(snapshot.remote?.reconciliation, now).previousPayment,
                   monthlyRefund: monthlyReturnsMetric(snapshot.remote?.monthlyReturns, now),
                 }
               : {}),

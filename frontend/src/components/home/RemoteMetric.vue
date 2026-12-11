@@ -15,6 +15,13 @@ const hint = computed(() => {
   if (!m) return '等待每日任务更新';
   return [
     m.error,
+    m.source === 'canadaSellerIncentives' &&
+      '来源：加拿大 Pro Seller 计划；按平台计划口径，不等同于美国 Seller Performance',
+    m.criteriaTier && `此项达标等级：${m.criteriaTier}`,
+    m.eligibleTier && `当前符合等级：${m.eligibleTier}`,
+    m.nextRefreshDate && `计划等级下次刷新（PST）：${reportTime(m.nextRefreshDate)}`,
+    m.rewards?.length &&
+      `奖励：${m.rewards.map((r) => `${r.reward}（${r.isRewardActive ? '已启用' : '未启用'}）`).join('、')}`,
     m.source === 'returns' && '来源：退货退款接口，仅统计已完成退款（含税）；不是财务账期净额',
     m.asOf && `退款数据截至（PST）：${reportTime(m.asOf)}`,
     m.periodStart && `统计范围：${m.periodStart} 至 ${m.periodEnd}`,
@@ -52,6 +59,9 @@ const hint = computed(() => {
       <small v-if="metric?.periodStart">{{ metric.periodStart }} 至 {{ metric.periodEnd }}</small>
       <small v-if="metric?.coverageThrough">覆盖至 {{ metric.coverageThrough }}</small>
       <small v-if="metric?.source === 'returns'">已完成退款 · 含税</small>
+      <small v-if="metric?.source === 'canadaSellerIncentives' && !unit && metric?.nextRefreshDate"
+        >下次等级刷新 {{ reportTime(metric.nextRefreshDate) }}</small
+      >
       <small v-if="metric?.asOf">截至 {{ reportTime(metric.asOf) }}</small>
       <small v-if="metric?.value == null && metric?.error">{{ metric.error }}</small>
       <small v-if="metric?.scheduledSettlementDate"
