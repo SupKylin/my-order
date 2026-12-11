@@ -1,4 +1,5 @@
 <script setup>
+import { useTrackingLabels } from '../stores/tracking-labels';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import { externalOrderApi } from '../api/external-purchase-orders';
@@ -7,9 +8,10 @@ import { canManageProcurement, canEditPurchaseNotes } from '../utils/permissions
 import FieldInput from '../components/FieldInput.vue';
 import ExternalOrderValue from '../components/ExternalOrderValue.vue';
 import ProcurementConversationDrawer from '../components/orders/ProcurementConversationDrawer.vue';
+const display = useTrackingLabels();
 
 const auth = useAuth();
-const fields = ref([]),
+const rawFields = ref([]),
   shops = ref([]),
   rows = ref([]),
   total = ref(0);
@@ -39,6 +41,7 @@ const groups = [
   ['product', '商品信息'],
   ['purchase', '采购与交付'],
 ];
+const fields = computed(() => rawFields.value.map(display.displayField));
 const statuses = computed(
   () => fields.value.find((field) => field.key === 'purchaseStatus')?.options || [],
 );
@@ -102,7 +105,7 @@ async function refresh() {
       externalOrderApi.meta(),
       externalOrderApi.list({ ...applied.value, page: page.value, pageSize: pageSize.value }),
     ]);
-    fields.value = metadata.fields;
+    rawFields.value = metadata.fields;
     shops.value = metadata.shops;
     rows.value = result.rows;
     total.value = result.total;
@@ -196,7 +199,7 @@ onMounted(refresh);
       <el-input
         v-model="draft.q"
         clearable
-        placeholder="订单号、Walmart SKU、采购SKU、商品或物流单号"
+        :placeholder="`订单号、Walmart SKU、采购SKU、商品或${display.labels.trackingNumber}`"
         @keyup.enter="query"
       />
       <el-select

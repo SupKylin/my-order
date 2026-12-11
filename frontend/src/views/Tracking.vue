@@ -1,4 +1,5 @@
 <script setup>
+import { useTrackingLabels } from '../stores/tracking-labels';
 import LogisticsStatus from '../components/orders/LogisticsStatus.vue';
 import { computed, onMounted, ref } from 'vue';
 import { Search, Refresh, View } from '@element-plus/icons-vue';
@@ -8,6 +9,7 @@ import { useAuth } from '../stores/auth';
 import TrackingDialog from '../components/orders/TrackingDialog.vue';
 
 import DeliveryEstimate from '../components/orders/DeliveryEstimate.vue';
+const display = useTrackingLabels();
 
 const auth = useAuth();
 const isAdmin = computed(() => auth.user?.role === 'admin');
@@ -77,7 +79,7 @@ onMounted(loadShipments);
     <div class="tracking-page-head">
       <div>
         <h1>物流追踪</h1>
-        <p>内部物流单号</p>
+        <p>{{ display.labels.trackingNumber }}</p>
       </div>
       <span class="tracking-source">17TRACK</span>
     </div>
@@ -88,7 +90,7 @@ onMounted(loadShipments);
           <el-input
             v-model="draft"
             clearable
-            placeholder="搜索物流单号、订单号、店铺或 Walmart SKU"
+            :placeholder="`搜索${display.labels.trackingNumber}、订单号、店铺或 Walmart SKU`"
             :prefix-icon="Search"
             class="tracking-search"
             @keyup.enter="searchShipments"
@@ -118,7 +120,7 @@ onMounted(loadShipments);
           <el-button :icon="Refresh" :loading="loading" @click="loadShipments">刷新</el-button>
         </div>
         <el-table :data="rows" v-loading="loading" row-key="id" class="tracking-table">
-          <el-table-column label="内部物流单号" prop="trackingNumber" min-width="210">
+          <el-table-column :label="display.labels.trackingNumber" prop="trackingNumber" min-width="210">
             <template #default="{ row }">
               <span class="tracking-number">{{ row.trackingNumber }}</span>
             </template>
@@ -160,7 +162,7 @@ onMounted(loadShipments);
             </template>
           </el-table-column>
           <template #empty>
-            <el-empty description="没有找到已填写内部物流单号的订单" />
+            <el-empty :description="`没有找到已填写${display.labels.trackingNumber}的订单`" />
           </template>
         </el-table>
         <div class="tracking-pagination">
@@ -209,7 +211,7 @@ onMounted(loadShipments);
           <h3>查询物流详情</h3>
           <div class="tracking-doc-path">POST /track/v2.4/gettrackinfo</div>
           <p>
-            两个接口均由服务器通过 17token 请求头认证，请求体使用 number 字段传递当前内部物流单号。
+            两个接口均由服务器通过 17token 请求头认证，请求体使用 number 字段传递当前{{ display.labels.trackingNumber }}。
           </p>
         </div>
       </el-tab-pane>

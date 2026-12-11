@@ -1,4 +1,7 @@
 <script setup>
+import { useUnreadNavigation } from '../composables/useUnreadNavigation';
+import ViewTicketButton from '../components/orders/ViewTicketButton.vue';
+import { useTicketUnread } from '../stores/ticket-unread';
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { channelChangesApi } from '../api/channel-change-tickets';
@@ -17,6 +20,8 @@ import StoreOwnerSelect from '../components/home/StoreOwnerSelect.vue';
 import BusinessDatePicker from '../components/BusinessDatePicker.vue';
 import { fmtDate } from '../utils/format';
 import ChannelChangeDrawer from '../components/orders/ChannelChangeDrawer.vue';
+const unread = useTicketUnread();
+const openNext = useUnreadNavigation();
 const route = useRoute(),
   router = useRouter();
 const meta = useMeta();
@@ -214,6 +219,7 @@ const rows = ref([]),
   openCount = ref(null),
   page = ref(1),
   pageSize = ref(20),
+  createdAtOrder = ref('desc'),
   loading = ref(false),
   failed = ref(false);
 let applied = {},
@@ -223,7 +229,12 @@ async function load() {
   loading.value = true;
   try {
     const [result, summary] = await Promise.all([
-      channelChangesApi.list({ ...applied, page: page.value, pageSize: pageSize.value }),
+      channelChangesApi.list({
+        ...applied,
+        createdAtOrder: createdAtOrder.value,
+        page: page.value,
+        pageSize: pageSize.value,
+      }),
       api.get('/orders/purchase-assignment-summary').then(
         (value) => ({ value }),
         () => ({ failed: true }),
@@ -296,7 +307,13 @@ function reset() {
   Object.assign(draft, emptyFilters());
   search();
 }
+function reloadFirstPage() {
+  page.value = 1;
+  load();
+}
 function open(row) {
+  if (unread.count('channel-change-tickets', row.id))
+    return openNext('/channel-change-tickets', row.id);
   router.push({ path: '/channel-change-tickets', query: { ticket: row.id } });
 }
 function close() {
@@ -337,6 +354,15 @@ onBeforeUnmount(() => {
         >
       </h2>
       <div class="actions">
+        <el-select
+          v-model="createdAtOrder"
+          aria-label="工单创建时间排序"
+          style="width: 185px"
+          @change="reloadFirstPage"
+        >
+          <el-option label="创建时间：最新在前" value="desc" />
+          <el-option label="创建时间：最早在前" value="asc" />
+        </el-select>
         <el-button
           v-if="assignmentAllowed"
           :disabled="!selected.length || loading || assignBusy || closeBusy"
@@ -505,13 +531,14 @@ onBeforeUnmount(() => {
           fmtDate(row.lastActivityAt, true)
         }}</template></el-table-column
       >
-      <el-table-column label="操作" fixed="right" width="100"
+      <el-table-column label="操作" fixed="right" width="120"
         ><template #default="{ row }"
           ><div class="actions">
-            <el-button link type="primary" @click="open(row)">查看工单</el-button>
-          </div></template
-        ></el-table-column
-      >
+            <ViewTicketButton
+              :unread-count="unread.count('channel-change-tickets', row.id)"
+              @click="open(row)"
+            /></div></template
+      ></el-table-column>
     </el-table>
     <div class="footer">
       <span v-if="summaryFailed">今日分配加载失败，请刷新重试</span>
@@ -523,10 +550,7 @@ onBeforeUnmount(() => {
         :total="total"
         layout="total, sizes, prev, pager, next"
         @current-change="load"
-        @size-change="
-          page = 1;
-          load();
-        "
+        @size-change="reloadFirstPage"
       />
     </div>
   </section>
@@ -578,6 +602,7 @@ onBeforeUnmount(() => {
   <ChannelChangeDrawer
     v-if="route.query.ticket"
     :ticket-id="route.query.ticket"
+    :message-id="route.query.message"
     @close="close"
     @changed="ticketChanged"
   />

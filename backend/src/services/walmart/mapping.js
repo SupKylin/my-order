@@ -1,3 +1,4 @@
+import { walmartMarket, marketCurrency } from '../../lib/walmart-market.js';
 import { createHash } from 'node:crypto';
 import { assert } from '../../errors.js';
 import { walmartImage } from '../../lib/product-image.js';
@@ -79,12 +80,13 @@ export function isActiveOrder(order) {
 function sumAmounts(values, multiplier = 1n) {
   if (!values.length) return undefined;
   const scale = 10n ** 20n;
-  const total = values.reduce((sum, value) => {
-    const text = String(value);
-    assert(/^\d+(\.\d{1,20})?$/.test(text), 'Walmart 金额格式无效');
-    const [whole, fraction = ''] = text.split('.');
-    return sum + BigInt(whole) * scale + BigInt(fraction.padEnd(20, '0'));
-  }, 0n) * multiplier;
+  const total =
+    values.reduce((sum, value) => {
+      const text = String(value);
+      assert(/^\d+(\.\d{1,20})?$/.test(text), 'Walmart 金额格式无效');
+      const [whole, fraction = ''] = text.split('.');
+      return sum + BigInt(whole) * scale + BigInt(fraction.padEnd(20, '0'));
+    }, 0n) * multiplier;
   return `${total / scale}.${String(total % scale).padStart(20, '0')}`;
 }
 
@@ -98,13 +100,13 @@ export function isWalmartFunded(line) {
 }
 
 /** 平台出资原价为单价，乘售出数量；PRODUCT/SHIPPING 已是行金额，不再乘数量。 */
-export function orderLineAmount(line) {
+export function orderLineAmount(line, currency = 'USD') {
   const charges = line.charges?.charge ?? [];
   assert(
     charges.every(
-      (charge) => !charge.chargeAmount?.currency || charge.chargeAmount.currency === 'USD',
+      (charge) => !charge.chargeAmount?.currency || charge.chargeAmount.currency === currency,
     ),
-    '暂不支持非 USD 订单',
+    `订单金额币种必须为 ${currency}`,
   );
   const amounts = (type) =>
     charges
@@ -114,7 +116,7 @@ export function orderLineAmount(line) {
   if (isWalmartFunded(line)) {
     const original = line.incentive.originalPrice;
     assert(original?.amount != null, 'Walmart 资助订单缺少原商品金额，需重新查询');
-    assert(original.currency === 'USD', 'Walmart 资助原商品金额必须为 USD');
+    assert(original.currency === currency, `Walmart 资助原商品金额必须为 ${currency}`);
     const quantity = String(line.orderLineQuantity?.amount ?? '');
     assert(/^\d+$/.test(quantity) && BigInt(quantity) > 0n, 'Walmart 资助商品数量无效');
     product = [sumAmounts([original.amount], BigInt(quantity))];
@@ -132,6 +134,13 @@ export function mapOrderLine(store, order, line, catalog) {
   assert(typeof line.item?.sku === 'string' && line.item.sku, '缺少 Walmart SKU');
   const address = order.shippingInfo?.postalAddress ?? {};
   const charges = line.charges?.charge ?? [];
+  assert(
+    charges.every(
+      (charge) =>
+        !charge.tax?.taxAmount?.currency || charge.tax.taxAmount.currency === marketCurrency(store),
+    ),
+    `税费币种必须为 ${marketCurrency(store)}`,
+  );
   const fields = {
     orderNumber: order.customerOrderId,
     shopName: store.systemStoreName,
@@ -150,7 +159,8 @@ export function mapOrderLine(store, order, line, catalog) {
     phone: order.shippingInfo?.phone,
     platformOrderStatus: platformStatusText(lineStatuses(line)),
     fulfillmentParty: order.shipNode?.type,
-    orderAmount: orderLineAmount(line),
+    currency: marketCurrency(store),
+    orderAmount: orderLineAmount(line, marketCurrency(store)),
     tax: sumAmounts(
       charges.filter((c) => c.tax?.taxAmount?.amount != null).map((c) => c.tax.taxAmount.amount),
     ),
@@ -180,6 +190,8 @@ export function mapOrderLine(store, order, line, catalog) {
     },
     walmart: {
       commercialMappingVersion: 1,
+      marketplace: walmartMarket(store),
+      currency: marketCurrency(store),
       incentive: line.incentive ?? null,
       storeId: store.id,
       purchaseOrderId: order.purchaseOrderId,

@@ -122,6 +122,15 @@
   background: #20473f;
   color: #b9efdd;
 }
+.ticket-unread-badge {
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: #bd3043;
+  color: #fff;
+  font-size: 12px;
+  line-height: 19px;
+}
 .nav-dot {
   position: absolute;
   right: 10px;

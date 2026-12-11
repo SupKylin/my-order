@@ -1,4 +1,5 @@
 <script setup>
+import { useTrackingLabels } from '../../stores/tracking-labels';
 import LogisticsStatus from './LogisticsStatus.vue';
 import { computed, onMounted, ref, shallowRef } from 'vue';
 import { Refresh, Van } from '@element-plus/icons-vue';
@@ -6,6 +7,7 @@ import { ElMessage } from 'element-plus';
 import { orderApi } from '../../api/orders';
 
 import DeliveryEstimate from './DeliveryEstimate.vue';
+const display = useTrackingLabels();
 
 const props = defineProps({ item: { type: Object, required: true } });
 const emit = defineEmits(['close', 'carrier', 'delivery']);
@@ -116,7 +118,7 @@ onMounted(load);
   >
     <div class="tracking-dialog-header">
       <div>
-        <div class="muted">内部物流单号</div>
+        <div class="muted">{{ display.labels.trackingNumber }}</div>
         <strong class="mono">{{ result?.trackNo || item.trackingNumber }}</strong>
         <div>物流公司：{{ carrierName || '待识别' }}</div>
       </div>

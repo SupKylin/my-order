@@ -1,6 +1,9 @@
+import { walmartMarket } from '../lib/walmart-market.js';
 import { db, AuditLog, Store, User, storeOwnerInclude } from '../models.js';
 import { assert } from '../errors.js';
 import { normalizeCommissionRate } from '../lib/order-profit.js';
+import { requirePermission } from '../permissions.js';
+import { WalmartSync } from './walmart/models.js';
 
 function validateInput(input, editing) {
   const walmartStoreName = String(input.walmartStoreName ?? '').trim();
@@ -22,6 +25,7 @@ function serializeStore(store) {
   const value = store.toJSON();
   return {
     id: value.id,
+    marketplace: walmartMarket(value),
     walmartStoreName: value.walmartStoreName,
     systemStoreName: value.systemStoreName,
     ownerId: value.ownerId ?? null,
@@ -48,13 +52,24 @@ export async function listStores() {
 }
 
 export async function saveStore(id, input, actor) {
+  requirePermission(actor, 'stores');
   const existing = id ? await Store.findByPk(Number(id)) : null;
   if (id) {
     assert(existing, '店铺不存在', 404);
     assert(existing.version === input.version, '店铺已被其他人修改，请刷新后重试', 409);
   }
   const patch = validateInput(input, Boolean(existing));
+  const marketplace = walmartMarket({
+    marketplace: input.marketplace ?? existing?.marketplace ?? 'US',
+  });
+  // 有历史数据的店铺不能换站，防止旧订单和同步游标串入另一市场。
+  assert(
+    !existing || marketplace === walmartMarket(existing),
+    '已保存店铺不能更换站点，请为另一站点新增独立店铺',
+    409,
+  );
   const data = {
+    marketplace,
     walmartStoreName: patch.walmartStoreName,
     systemStoreName: patch.systemStoreName,
     ...(patch.clientId.trim() ? { clientId: patch.clientId } : {}),
@@ -92,4 +107,38 @@ export async function saveStore(id, input, actor) {
   });
   await result.reload({ include: [storeOwnerInclude] });
   return serializeStore(result);
+}
+
+export async function unbindStore(id, input, actor) {
+  requirePermission(actor, 'stores');
+  const storeId = Number(id);
+  assert(Number.isSafeInteger(storeId) && storeId > 0, '店铺编号无效');
+  return db.transaction(async (transaction) => {
+    const store = await Store.findByPk(storeId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    assert(store, '店铺不存在', 404);
+    assert(store.version === input?.version, '店铺已被其他人修改，请刷新后重试', 409);
+    assert(store.clientId || store.clientSecret, '该店铺尚未绑定 API', 409);
+    const state = await WalmartSync.findByPk(storeId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (state) await state.update({ enabled: false, actorId: actor.id }, { transaction });
+    await store.update(
+      { clientId: null, clientSecret: null, version: store.version + 1 },
+      { transaction },
+    );
+    await AuditLog.create(
+      {
+        userId: actor.id,
+        action: 'unbind_store_api',
+        entityId: String(store.id),
+        details: { marketplace: walmartMarket(store), syncDisabled: Boolean(state?.enabled) },
+      },
+      { transaction },
+    );
+    return { id: store.id, version: store.version, syncEnabled: false };
+  });
 }

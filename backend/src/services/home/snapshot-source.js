@@ -9,6 +9,7 @@ export function snapshotSource(store) {
           store.systemStoreName,
           store.clientId,
           store.clientSecret,
+          ...(store.marketplace === 'CA' ? ['CA'] : []),
         ]),
       )
       .digest('hex')

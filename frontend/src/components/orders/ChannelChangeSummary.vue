@@ -1,5 +1,7 @@
 <script setup>
+import { useTrackingLabels } from '../../stores/tracking-labels';
 import { useMeta } from '../../stores/meta';
+const display = useTrackingLabels();
 defineProps({ item: { type: Object, required: true } });
 const meta = useMeta();
 </script>
@@ -57,7 +59,7 @@ const meta = useMeta();
         <dd>{{ item.purchaseChannel?.join(' / ') || '未分配' }}</dd>
       </div>
       <div>
-        <dt>物流单号</dt>
+        <dt>{{ display.labels.trackingNumber }}</dt>
         <dd>{{ item.trackingNumber || '—' }}</dd>
       </div>
       <div class="full">

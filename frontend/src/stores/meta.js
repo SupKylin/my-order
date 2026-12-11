@@ -1,17 +1,26 @@
 import { defineStore } from 'pinia';
 import { getMetadata } from '../api/meta';
+import { useTrackingLabels } from './tracking-labels';
 import { useAuth } from './auth';
 let pending;
 export const useMeta = defineStore('meta', {
   state: () => ({
-    fields: [],
+    rawFields: [],
     roles: {},
     publicBase: '',
     purchaseChannels: [],
     currentRole: '',
     environment: '',
   }),
-  getters: { fieldMap: (state) => Object.fromEntries(state.fields.map((f) => [f.key, f])) },
+  getters: {
+    fields(state) {
+      const display = useTrackingLabels();
+      return state.rawFields.map(display.displayField);
+    },
+    fieldMap() {
+      return Object.fromEntries(this.fields.map((f) => [f.key, f]));
+    },
+  },
   actions: {
     async load(force = false) {
       if (!force && this.fields.length) return;
@@ -19,7 +28,9 @@ export const useMeta = defineStore('meta', {
         pending = getMetadata().finally(() => {
           pending = null;
         });
-      Object.assign(this, await pending);
+      const { fields, ...metadata } = await pending;
+      this.rawFields = fields || [];
+      Object.assign(this, metadata);
       const auth = useAuth();
       if (auth.user && this.currentRole) auth.user.role = this.currentRole;
     },

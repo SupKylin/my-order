@@ -76,7 +76,8 @@ export function splitPatch(patch) {
 /** target 为预览锁定的明细，null 表示新增；未传时保留人工新增的重复检查。 */
 export async function upsertImported(patch, transaction, actor, target = undefined, options = {}) {
   patch = { ...patch };
-  for (const field of fields) if (field.importDisabled) delete patch[field.key];
+  for (const field of fields)
+    if (field.importDisabled && !options.walmartSync) delete patch[field.key];
   const [order] = await Order.findOrCreate({
     where: { orderNumber: patch.orderNumber },
     transaction,
@@ -115,8 +116,15 @@ export async function upsertImported(patch, transaction, actor, target = undefin
       transaction,
       lock: transaction.LOCK.UPDATE,
     });
+    const commissionPatch = !options.walmartSync
+      ? await settlementCommissionPatch(procurement, parts.purchase, existing.shopName, transaction)
+      : {};
     const mergedItem = { ...existing.toJSON(), ...parts.item };
-    const mergedPurchase = { ...(procurement?.toJSON() || {}), ...parts.purchase };
+    const mergedPurchase = {
+      ...(procurement?.toJSON() || {}),
+      ...parts.purchase,
+      ...commissionPatch,
+    };
     const purchasePatch = procurementStatePatch(
       procurement,
       purchaseTimerPatch(procurement, {
@@ -124,16 +132,11 @@ export async function upsertImported(patch, transaction, actor, target = undefin
         ...(!options.walmartSync
           ? await purchaseCostPatch(procurement, parts.purchase, transaction)
           : {}),
-        ...(!options.walmartSync
-          ? await settlementCommissionPatch(
-              procurement,
-              parts.purchase,
-              mergedItem.shopName,
-              transaction,
-            )
-          : {}),
+        ...commissionPatch,
         ...derivePurchaseFields({
           orderAmount: mergedItem.orderAmount,
+          currency: mergedItem.currency,
+          settlementFx: mergedPurchase.settlementFx,
           tax: mergedItem.tax,
           purchaseLinkAmount: mergedPurchase.purchaseLinkAmount,
         }),
@@ -149,6 +152,7 @@ export async function upsertImported(patch, transaction, actor, target = undefin
   );
   const derivedPurchase = derivePurchaseFields({
     orderAmount: parts.item.orderAmount,
+    currency: parts.item.currency,
     tax: parts.item.tax,
     purchaseLinkAmount: parts.purchase.purchaseLinkAmount,
   });
@@ -699,7 +703,7 @@ export async function editItem(id, input, user) {
         throw new AppError(409, '部分字段已发生变化，已保留本次填写内容', conflicts);
     }
     // 禁止通过改订单身份或履约方绕过“官方来源”和 WFS 只读规则。
-    for (const key of ['orderNumber', 'shopName', 'fulfillmentParty']) {
+    for (const key of ['orderNumber', 'shopName', 'fulfillmentParty', 'currency']) {
       if (!Object.hasOwn(patch, key)) continue;
       const current = key === 'orderNumber' ? currentOrder.orderNumber : item[key];
       assert(patch[key] === (current ?? null), '订单号、店铺及履约方只能由 Walmart 同步更新', 403);
@@ -751,6 +755,8 @@ export async function editItem(id, input, user) {
         ...parts.purchase,
         ...derivePurchaseFields({
           orderAmount: { ...item.toJSON(), ...parts.item }.orderAmount,
+          currency: item.currency,
+          settlementFx: currentPurchase?.settlementFx,
           tax: { ...item.toJSON(), ...parts.item }.tax,
           purchaseLinkAmount: {
             ...(currentPurchase?.toJSON() || {}),
@@ -760,22 +766,29 @@ export async function editItem(id, input, user) {
       },
       transaction: t,
     });
+    const commissionPatch = await settlementCommissionPatch(
+      currentPurchase,
+      parts.purchase,
+      item.shopName,
+      t,
+    );
     const mergedItem = { ...item.toJSON(), ...parts.item };
-    const mergedPurchase = { ...(currentPurchase?.toJSON() || {}), ...parts.purchase };
+    const mergedPurchase = {
+      ...(currentPurchase?.toJSON() || {}),
+      ...parts.purchase,
+      ...commissionPatch,
+    };
     await purchase.update(
       procurementStatePatch(
         currentPurchase,
         purchaseTimerPatch(currentPurchase, {
           ...parts.purchase,
           ...(await purchaseCostPatch(currentPurchase, parts.purchase, t)),
-          ...(await settlementCommissionPatch(
-            currentPurchase,
-            parts.purchase,
-            mergedItem.shopName,
-            t,
-          )),
+          ...commissionPatch,
           ...derivePurchaseFields({
             orderAmount: mergedItem.orderAmount,
+            currency: mergedItem.currency,
+            settlementFx: mergedPurchase.settlementFx,
             tax: mergedItem.tax,
             purchaseLinkAmount: mergedPurchase.purchaseLinkAmount,
           }),

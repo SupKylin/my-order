@@ -1,3 +1,4 @@
+import { withUnreadStream } from './helpers/ticket-unread-stream.js';
 import { test as baseTest, before, after } from 'node:test';
 import { channelChangeExportItems } from '../src/services/channel-change-tickets.js';
 import assert from 'node:assert/strict';
@@ -1252,6 +1253,7 @@ test('批量订单号精确匹配、去重，分页计数及权限交集与导�
       createdBy: users.operator.id,
       creatorName: 'operator',
       lastActivityAt: new Date(),
+      createdAt: new Date(index === 21 ? '2026-01-01T00:00:00Z' : '2026-01-02T00:00:00Z'),
       status: index === 0 ? 'completed' : 'open',
     });
   }
@@ -1281,7 +1283,29 @@ test('批量订单号精确匹配、去重，分页计数及权限交集与导�
   const filters = { orderNumbers: ' 000123\n000456\t000123 ' };
   const result = await list({ ...filters, page: 2 }, users.operator);
   assert.equal(result.total, 22);
-  assert.equal(result.rows.length, 2);
+  assert.deepEqual(
+    result.rows.map((row) => row.itemId),
+    [ownIds[0], ownIds[21]],
+  );
+  // 第二页最早创建的工单收到新回复后仍在原位。
+  await reply(result.rows[1].id, message('追加回复'), users.operator);
+  const asc = { ...filters, createdAtOrder: 'asc' };
+  const first = await list(asc, users.operator);
+  assert.deepEqual(
+    first.rows.map((row) => row.itemId),
+    [ownIds[21], ...ownIds.slice(0, 19)],
+  );
+  const last = await list({ ...asc, page: 2 }, users.operator);
+  assert.deepEqual(
+    last.rows.map((row) => row.itemId),
+    ownIds.slice(19, 21),
+  );
+  await rejects(() => list({ ...filters, createdAtOrder: 'invalid' }, users.operator), 400);
+  const refreshed = await list({ ...filters, page: 2 }, users.operator);
+  assert.deepEqual(
+    refreshed.rows.map((row) => row.id),
+    result.rows.map((row) => row.id),
+  );
   assert.equal(result.openCount, 21);
 
   const completed = await list({ ...filters, status: 'completed' }, users.operator);
@@ -1308,4 +1332,60 @@ test('批量订单号精确匹配、去重，分页计数及权限交集与导�
     Array.from({ length: 201 }, (_, i) => `N${i}`).join(' '),
   ])
     await assert.rejects(() => list({ orderNumbers }, users.admin), /批量订单号格式无效|200/);
+});
+
+test('未读按账号、工单和店铺隔离，读到的记录单调推进并保留后到消息', async () => {
+  const ticket = await create(input((await fixture('UNREAD')).item), users.operator);
+  const route = base + '/channel-change-tickets';
+  const unread = async (name) => {
+    const res = await fetch(route + '/unread', { headers: sessions[name] });
+    assert.equal(res.status, 200);
+    return (await res.json())[ticket.id] ?? 0;
+  };
+  const read = async (name, recordId) =>
+    (
+      await fetch(route + '/' + ticket.id + '/read', {
+        method: 'PUT',
+        headers: sessions[name],
+        body: JSON.stringify({ recordId }),
+      })
+    ).status;
+  assert.equal(await unread('operator'), 0);
+  assert.equal(await unread('buyer'), 1);
+  const opening = (await detail(ticket.id, {}, users.buyer)).records[0];
+  const latest = await reply(ticket.id, message(), users.operator);
+  assert.equal(await unread('other'), 0);
+  assert.equal(await read('other', latest.id), 403);
+  assert.equal(await read('buyer', opening.id), 204);
+  assert.equal(await unread('buyer'), 1);
+  assert.equal(await unread('admin'), 2);
+  assert.equal(await read('buyer', latest.id + 1000000), 400);
+  assert.equal(await read('buyer', latest.id), 204);
+  assert.equal(await read('buyer', opening.id), 204);
+  assert.equal(await unread('buyer'), 0);
+  await reply(ticket.id, message(), users.buyer);
+  assert.equal(await unread('buyer'), 0);
+  assert.equal(await unread('operator'), 1);
+});
+
+test('真实 SSE 连接收到新消息和本账号已读通知，事件到达后可读到已提交计数', async () => {
+  const ticket = await create(input((await fixture('STREAM')).item), users.operator);
+  const kind = 'channel-change-tickets';
+  await withUnreadStream(base, sessions.buyer, async (nextKind) => {
+    const record = await reply(ticket.id, message(), users.operator);
+    assert.equal(await nextKind(), kind);
+    const counts = async () =>
+      (await (await fetch(base + '/' + kind + '/unread', { headers: sessions.buyer })).json())[
+        ticket.id
+      ] ?? 0;
+    assert.equal(await counts(), 2);
+    const ack = await fetch(base + '/' + kind + '/' + ticket.id + '/read', {
+      method: 'PUT',
+      headers: sessions.buyer,
+      body: JSON.stringify({ recordId: record.id }),
+    });
+    assert.equal(ack.status, 204);
+    assert.equal(await nextKind(), kind);
+    assert.equal(await counts(), 0);
+  });
 });

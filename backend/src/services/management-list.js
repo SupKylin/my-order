@@ -2,6 +2,7 @@ import { Op } from 'sequelize';
 import {
   User,
   Store,
+  StoreOperator,
   ImportTemplate,
   ImportJob,
   Upload,
@@ -163,6 +164,17 @@ export async function listManagement(resource, query = {}, user) {
     rows = rows.map((row) => ({ ...row, filename: names.get(row.uploadId) || '原文件不可用' }));
   }
   if (resource === 'stores') {
+    const operators = await StoreOperator.findAll({
+      where: { storeId: rows.map((row) => row.id) },
+      include: [{ model: User, as: 'operator', attributes: ['id', 'displayName', 'username'] }],
+      order: [['userId', 'ASC']],
+    });
+    const byStore = new Map();
+    for (const grant of operators) {
+      if (!byStore.has(grant.storeId)) byStore.set(grant.storeId, []);
+      byStore.get(grant.storeId).push(grant.operator);
+    }
+    rows = rows.map((row) => ({ ...row, operators: byStore.get(row.id) || [] }));
     const states = await WalmartSync.findAll({
       where: { storeId: rows.map((row) => row.id) },
       attributes: ['storeId', 'enabled', 'status'],

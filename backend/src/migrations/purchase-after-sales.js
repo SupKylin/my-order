@@ -1,3 +1,5 @@
+import { migrateTicketReadPositions } from '../services/ticket-unread.js';
+import { AFTER_SALE_STAGES } from '../fields.js';
 import { DataTypes } from 'sequelize';
 import {
   db,
@@ -14,6 +16,7 @@ export async function migratePurchaseAfterSales() {
   const query = db.getQueryInterface();
   const ticketColumns = await query.describeTable('purchase_after_sales');
   for (const [key, type] of Object.entries({
+    saleStage: DataTypes.ENUM(...AFTER_SALE_STAGES),
     supplierFeedbackAt: DataTypes.DATE(3),
     supplierFeedbackBy: DataTypes.INTEGER.UNSIGNED,
     supplierFeedbackName: DataTypes.STRING(100),
@@ -38,4 +41,5 @@ export async function migratePurchaseAfterSales() {
       allowNull: false,
       defaultValue: 0,
     });
+  await migrateTicketReadPositions('purchase-after-sales');
 }

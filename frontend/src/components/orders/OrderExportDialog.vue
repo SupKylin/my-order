@@ -1,9 +1,12 @@
 <script setup>
 import { ref, toRef } from 'vue';
+import { useTrackingLabels } from '../../stores/tracking-labels';
 import { Rank } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { useColumnDragSort } from '../../composables/useColumnDragSort';
 
+const display = useTrackingLabels();
+const columnLabel = (column) => display.labels[column.key] ?? column.header;
 const props = defineProps({
   columns: { type: Array, required: true },
   selected: { type: Array, required: true },
@@ -78,7 +81,7 @@ function submit() {
           class="column-drag-handle"
           :draggable="!saving"
           :disabled="saving"
-          :aria-label="`拖动排序：${column.header}`"
+          :aria-label="`拖动排序：${columnLabel(column)}`"
           title="拖动调整顺序，也可聚焦后按上下方向键"
           @dragstart="start($event, column)"
           @dragend="stop"
@@ -87,7 +90,7 @@ function submit() {
         >
           <el-icon><Rank /></el-icon>
         </button>
-        <el-checkbox :value="column.key">{{ column.header }}</el-checkbox>
+        <el-checkbox :value="column.key">{{ columnLabel(column) }}</el-checkbox>
       </div>
     </el-checkbox-group>
     <template #footer>

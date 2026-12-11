@@ -1,3 +1,4 @@
+import { walmartMarket, marketCurrency } from '../../lib/walmart-market.js';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AppError, assert } from '../../errors.js';
@@ -16,6 +17,8 @@ export class WalmartClient {
     this.basic = Buffer.from(`${store.clientId.trim()}:${store.clientSecret.trim()}`).toString(
       'base64',
     );
+    this.marketplace = walmartMarket(store);
+    this.currency = marketCurrency(store);
     this.fetch = fetchImpl;
     this.sleep = sleep;
     this.token = null;
@@ -35,6 +38,8 @@ export class WalmartClient {
         signal: AbortSignal.timeout(45000),
         headers: {
           Accept: 'application/json',
+          WM_MARKET: this.marketplace.toLowerCase(),
+          ...(this.marketplace === 'CA' ? { WM_GLOBAL_VERSION: '3.1' } : {}),
           'WM_SVC.NAME': 'Walmart Marketplace',
           'WM_QOS.CORRELATION_ID': correlationId,
           ...(token ? { 'WM_SEC.ACCESS_TOKEN': token } : {}),
@@ -106,13 +111,17 @@ export class WalmartClient {
   }
 
   async *orders(start, end) {
-    for (const shipNodeType of ['SellerFulfilled', 'WFSFulfilled', '3PLFulfilled']) {
+    for (const shipNodeType of this.marketplace === 'CA'
+      ? ['SellerFulfilled', 'WFSFulfilled']
+      : ['SellerFulfilled', 'WFSFulfilled', '3PLFulfilled']) {
       const params = new URLSearchParams({
         createdStartDate: new Date(start).toISOString(),
         createdEndDate: new Date(end).toISOString(),
-        limit: '200',
+        limit: this.marketplace === 'CA' ? '25' : '200',
         productInfo: 'true',
-        incentiveInfo: 'true',
+        ...(this.marketplace === 'CA'
+          ? { sortBy: 'orderDate', sortOrder: 'desc' }
+          : { incentiveInfo: 'true' }),
         shipNodeType,
       });
       let path = `/v3/orders?${params}`;
@@ -121,8 +130,12 @@ export class WalmartClient {
         assert(!visited.has(path) && visited.size < 1000, 'Walmart 分页异常，已停止同步', 502);
         visited.add(path);
         const body = await this.request(path);
-        assert(Array.isArray(body.list?.elements?.order), 'Walmart 订单响应格式无效', 502);
-        for (const order of body.list.elements.order) yield order;
+        const rows =
+          this.marketplace === 'CA' && String(body.list?.meta?.totalCount) === '0'
+            ? []
+            : body.list?.elements?.order;
+        assert(Array.isArray(rows), 'Walmart 订单响应格式无效', 502);
+        for (const order of rows) yield order;
         const cursor = body.list.meta?.nextCursor;
         assert(
           cursor || ![true, 'true'].includes(body.list.meta?.hasMoreElements),
@@ -130,11 +143,25 @@ export class WalmartClient {
           502,
         );
         if (!cursor) {
+          assert(
+            this.marketplace !== 'CA' ||
+              Number(body.list.meta?.totalCount ?? 0) === 0 ||
+              rows.length > 0,
+            '加拿大 Walmart 分页响应缺少商品列表',
+            502,
+          );
           path = null;
           continue;
         }
         const next = new URL(
-          cursor.startsWith('?') ? `/v3/orders${cursor}` : cursor,
+          this.marketplace === 'CA' &&
+            !cursor.startsWith('?') &&
+            !cursor.startsWith('/') &&
+            !/^https?:/i.test(cursor)
+            ? `/v3/orders?${new URLSearchParams({ cursor })}`
+            : cursor.startsWith('?')
+              ? `/v3/orders${cursor}`
+              : cursor,
           `${origin}/v3/orders`,
         );
         assert(
@@ -151,10 +178,11 @@ export class WalmartClient {
 
   async order(purchaseOrderId) {
     const body = await this.request(
-      `/v3/orders/${encodeURIComponent(purchaseOrderId)}?productInfo=true&incentiveInfo=true`,
+      `/v3/orders/${encodeURIComponent(purchaseOrderId)}?productInfo=true${this.marketplace === 'US' ? '&incentiveInfo=true' : ''}`,
     );
-    assert(body.order?.purchaseOrderId === purchaseOrderId, 'Walmart 订单号响应不一致', 502);
-    return body.order;
+    const order = body.order || (this.marketplace === 'CA' ? body : null);
+    assert(order?.purchaseOrderId === purchaseOrderId, 'Walmart 订单号响应不一致', 502);
+    return order;
   }
 
   async item(sku) {
@@ -169,11 +197,12 @@ export class WalmartClient {
       `/v3/orders/${encodeURIComponent(purchaseOrderId)}/acknowledge`,
       'POST',
     );
+    const order = body.order || (this.marketplace === 'CA' ? body : null);
     assert(
-      body.order?.purchaseOrderId === purchaseOrderId,
+      order?.purchaseOrderId === purchaseOrderId,
       'Walmart 确认结果不完整，需要重新查询状态',
       502,
     );
-    return body.order;
+    return order;
   }
 }

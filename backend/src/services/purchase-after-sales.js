@@ -1,4 +1,5 @@
-import { Op, col, fn, where as sqlWhere } from 'sequelize';
+import { notifyUnreadAfterCommit } from './ticket-unread-events.js';
+import { literal, Op, col, fn, where as sqlWhere } from 'sequelize';
 import { randomUUID } from 'node:crypto';
 import {
   db,
@@ -12,10 +13,11 @@ import {
   AuditLog,
   Purchase,
 } from '../models.js';
+import { AFTER_SALE_STAGES } from '../fields.js';
 import { storedChannels } from '../lib/channels.js';
 import { queueAfterSaleNotification } from './wecom-after-sales.js';
 import { assert } from '../errors.js';
-import { requirePermission, assertItemAccess } from '../permissions.js';
+import { requirePermission, assertItemAccess, storeScope } from '../permissions.js';
 import { assertOrderEditable, isWfsOrder } from '../lib/order-write-policy.js';
 import { filterValues } from '../lib/filter-values.js';
 import { decimalText } from '../lib/decimal.js';
@@ -31,17 +33,76 @@ function createdDate(value) {
   return date;
 }
 
+const procurementResponders = ['王雅倩', '刘虹', '刘贞'];
+
+function latestReplyJoin(query = {}) {
+  const where = {};
+  if (query.replyDepartment != null && query.replyDepartment !== '') {
+    assert(['operations', 'purchasing'].includes(query.replyDepartment), '最新回复部门无效');
+    if (query.replyDepartment === 'purchasing')
+      where.actorName = { [Op.in]: procurementResponders };
+    else {
+      where.actorRole = { [Op.in]: ['operations', 'supervisor'] };
+      where.actorName = { [Op.notIn]: procurementResponders };
+    }
+  }
+  if (query.replyActorId != null && query.replyActorId !== '')
+    where.actorId = positiveId(query.replyActorId);
+  return {
+    association: 'latestReply',
+    attributes: ['actorId', 'actorName', 'createdAt'],
+    required: Object.keys(where).length > 0,
+    where,
+    // 首条 message 是发起内容。工单状态事件不会改变最新回复。
+    on: sqlWhere(
+      col('latestReply.id'),
+      Op.eq,
+      literal(
+        "(SELECT MAX(m.id) FROM purchase_after_sale_records m WHERE m.ticketId = PurchaseAfterSale.id AND m.kind = 'message' HAVING COUNT(*) > 1)",
+      ),
+    ),
+  };
+}
+
 export async function purchaseAfterSaleOptions(user) {
   requirePermission(user, 'purchase-after-sales');
   const stores = await Store.findAll({
-    ...(user.role === 'operations' ? { where: { ownerId: user.id } } : {}),
+    where: storeScope(user),
     attributes: ['id', 'systemStoreName', 'ownerId', 'isThirdParty'],
     include: [
       { model: User, as: 'owner', attributes: ['displayName', 'username'], required: false },
     ],
     order: [['systemStoreName', 'ASC']],
   });
+  const responders = await Ticket.findAll({
+    attributes: [
+      [col('latestReply.actorId'), 'id'],
+      [col('latestReply.actorName'), 'name'],
+      [fn('MAX', col('latestReply.id')), 'lastRecordId'],
+    ],
+    include: [
+      { ...latestReplyJoin(), required: true, attributes: [] },
+      {
+        model: OrderItem,
+        as: 'item',
+        required: true,
+        attributes: [],
+        ...(user.role === 'operations'
+          ? { where: { shopName: { [Op.in]: stores.map((s) => s.systemStoreName) } } }
+          : {}),
+      },
+    ],
+    group: [col('latestReply.actorId'), col('latestReply.actorName')],
+    order: [[literal('lastRecordId'), 'DESC']],
+    raw: true,
+  });
+  // 人员改名时，选项取最近一次署名；筛选始终按账号 ID。
+  const actors = new Map();
+  for (const { id, name } of responders) {
+    if (!actors.has(id)) actors.set(id, { id, name });
+  }
   return {
+    replyActors: [...actors.values()],
     stores: stores.map((store) => ({
       id: store.id,
       name: store.systemStoreName,
@@ -76,6 +137,7 @@ function summary(ticket) {
     id: value.id,
     itemId: value.itemId,
     status: value.status,
+    saleStage: value.saleStage,
     version: value.version,
     creatorName: value.creatorName,
     supplierFeedback: Boolean(value.supplierFeedbackAt),
@@ -194,6 +256,8 @@ async function addRecord(ticket, user, data, transaction) {
     },
     { transaction },
   );
+  if (record.kind === 'message')
+    notifyUnreadAfterCommit(transaction, 'purchase-after-sales', ticket.itemId, user.id);
   return record;
 }
 
@@ -251,6 +315,9 @@ export async function listPurchaseAfterSales(query, user) {
   const page = positiveId(query.page || 1),
     pageSize = Number(query.pageSize || 20);
   assert(page <= 1000000 && [20, 50, 100].includes(pageSize), '分页参数无效');
+  const direction = query.createdAtOrder ?? 'desc';
+  assert(['asc', 'desc'].includes(direction), '工单创建时间排序无效');
+  const sqlDirection = direction.toUpperCase();
   const where = {},
     itemWhere = {};
   const shopNames = filterValues(query.shopNames, '店铺筛选格式无效');
@@ -271,6 +338,13 @@ export async function listPurchaseAfterSales(query, user) {
     assert(['open', 'completed'].includes(query.status), '工单状态无效');
     where.status = query.status;
   }
+  if (query.saleStage != null && query.saleStage !== '') {
+    assert(
+      query.saleStage === 'unset' || AFTER_SALE_STAGES.includes(query.saleStage),
+      '销售阶段筛选无效',
+    );
+    where.saleStage = query.saleStage === 'unset' ? null : query.saleStage;
+  }
   if (query.orderNumbers) {
     assert(typeof query.orderNumbers === 'string', '批量订单号格式无效');
     const numbers = [...new Set(query.orderNumbers.trim().split(/\s+/).filter(Boolean))];
@@ -288,7 +362,7 @@ export async function listPurchaseAfterSales(query, user) {
     }));
     where[Op.or].push({ '$item.order.orderNumber$': { [Op.like]: like } });
   }
-  if (user.role === 'operations') where[Op.and] = [{ '$item.store.ownerId$': user.id }];
+  if (user.role === 'operations') where[Op.and] = [storeScope(user, 'item.store')];
   const purchaseConditions = [];
   const statuses = filterValues(query.purchaseStatus, '采购状态筛选格式无效');
   const statusConditions = statuses.length
@@ -340,22 +414,28 @@ export async function listPurchaseAfterSales(query, user) {
     assert(['yes', 'no'].includes(query.supplierFeedback), '是否已反馈供应商筛选无效');
     where.supplierFeedbackAt = query.supplierFeedback === 'yes' ? { [Op.ne]: null } : null;
   }
+  const replyJoin = latestReplyJoin(query);
+  const countInclude = replyJoin.required ? [...include, replyJoin] : include;
   const [result, openCount, unfeedbackCount] = await Promise.all([
     Ticket.findAndCountAll({
       where,
-      include,
+      include: [...include, replyJoin],
       order: [
-        ['lastActivityAt', 'DESC'],
-        ['id', 'DESC'],
+        ['createdAt', sqlDirection],
+        ['id', sqlDirection],
       ],
       limit: pageSize,
       offset: (page - 1) * pageSize,
       subQuery: false,
     }),
-    Ticket.count({ where: { ...where, status: 'open' }, include }),
-    Ticket.count({ where: unfeedbackWhere, include }),
+    Ticket.count({ where: { ...where, status: 'open' }, include: countInclude }),
+    Ticket.count({ where: unfeedbackWhere, include: countInclude }),
   ]);
-  return { rows: result.rows.map(summary), total: result.count, openCount, unfeedbackCount };
+  const tickets = result.rows.map((ticket) => ({
+    ...summary(ticket),
+    latestReply: ticket.latestReply?.toJSON() ?? null,
+  }));
+  return { rows: tickets, total: result.count, openCount, unfeedbackCount };
 }
 
 export async function getPurchaseAfterSale(id, query, user) {
@@ -367,11 +447,31 @@ export async function getPurchaseAfterSale(id, query, user) {
   });
   // 再次以当前店铺归属校验，避免详情加载期间店铺归属变更绕过权限。
   await assertItemAccess(ticket.item, user);
-  const where = { ticketId: ticket.id };
-  if (query.before) where.id = { [Op.lt]: positiveId(query.before) };
-  const records = await Record.findAll({ where, order: [['id', 'DESC']], limit: 51 });
-  const hasMore = records.length > 50;
-  const visible = records.slice(0, 50).reverse();
+  let visible;
+  let hasMore;
+  if (query.around) {
+    const around = positiveId(query.around);
+    const older = await Record.findAll({
+      where: { ticketId: ticket.id, id: { [Op.lt]: around } },
+      order: [['id', 'DESC']],
+      limit: 25,
+    });
+    const newer = await Record.findAll({
+      where: { ticketId: ticket.id, id: { [Op.gte]: around } },
+      order: [['id', 'ASC']],
+      limit: 25,
+    });
+    visible = [...older.reverse(), ...newer];
+    hasMore =
+      older.length === 25 &&
+      (await Record.count({ where: { ticketId: ticket.id, id: { [Op.lt]: visible[0].id } } })) > 0;
+  } else {
+    const where = { ticketId: ticket.id };
+    if (query.before) where.id = { [Op.lt]: positiveId(query.before) };
+    const records = await Record.findAll({ where, order: [['id', 'DESC']], limit: 51 });
+    visible = records.slice(0, 50).reverse();
+    hasMore = records.length > 50;
+  }
   return { ...summary(ticket), records: visible, hasMore, before: visible[0]?.id || null };
 }
 
@@ -443,6 +543,40 @@ export async function changePurchaseAfterSaleStatus(id, input, user) {
       transaction,
     );
     return { id: ticket.id, status: ticket.status };
+  });
+}
+
+export async function setPurchaseAfterSaleStage(id, input, user) {
+  assert(AFTER_SALE_STAGES.includes(input?.saleStage), '请选择售前、售中或售后');
+  return db.transaction(async (transaction) => {
+    const { ticket, item } = await findTicket(id, user, transaction, true);
+    assertOrderEditable(item);
+    const before = ticket.saleStage;
+    if (before !== input.saleStage) {
+      assert(input.version === ticket.version, '工单已更新，请刷新后再选择阶段', 409);
+      await ticket.update(
+        { saleStage: input.saleStage, version: ticket.version + 1, lastActivityAt: new Date() },
+        { transaction },
+      );
+      await AuditLog.create(
+        {
+          action: 'purchase_after_sale',
+          entityId: String(ticket.id),
+          userId: user.id,
+          details: {
+            resource: 'purchase-after-sales',
+            kind: 'sale_stage',
+            itemId: item.id,
+            actorName: user.displayName,
+            content: '修改工单销售阶段',
+            before: { saleStage: before },
+            after: { saleStage: ticket.saleStage },
+          },
+        },
+        { transaction },
+      );
+    }
+    return { saleStage: ticket.saleStage, version: ticket.version };
   });
 }
 

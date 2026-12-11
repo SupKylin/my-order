@@ -1,4 +1,6 @@
 <script setup>
+import { useUnreadFocus, useUnreadNavigation } from '../../composables/useUnreadNavigation';
+import { useTicketUnread } from '../../stores/ticket-unread';
 import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -10,7 +12,8 @@ import { canManageProcurement } from '../../utils/permissions';
 import AfterSaleComposer from './AfterSaleComposer.vue';
 import AfterSaleWait from './AfterSaleWait.vue';
 const waitingNow = ref(Date.now());
-const props = defineProps({ ticketId: [String, Number], showMenu: Boolean });
+const unread = useTicketUnread();
+const props = defineProps({ ticketId: [String, Number], messageId: String, showMenu: Boolean });
 const emit = defineEmits(['close', 'changed', 'loaded']);
 const router = useRouter(),
   auth = useAuth(),
@@ -20,9 +23,19 @@ const detail = ref(null),
   statusBusy = ref(false),
   composerBusy = ref(false),
   olderLoading = ref(false),
-  feedbackBusy = ref(false);
+  feedbackBusy = ref(false),
+  stageBusy = ref(false);
+const markingBusy = computed(() => feedbackBusy.value || stageBusy.value);
 const recordsBox = ref(null),
   detailFailed = ref(false);
+const openNext = useUnreadNavigation();
+const { opened, ready, failed } = useUnreadFocus(
+  'purchase-after-sales',
+  props,
+  recordsBox,
+  detail,
+  detailLoading,
+);
 let detailVersion = 0,
   detailRequest = 0;
 const roleLabels = { admin: '管理员', supervisor: '主管', operations: '运营', purchasing: '采购' };
@@ -44,7 +57,7 @@ async function saveRefund() {
     statusBusy.value ||
     composerBusy.value ||
     detailLoading.value ||
-    feedbackBusy.value
+    markingBusy.value
   )
     return;
   const amount = refundDraft.value.trim();
@@ -75,7 +88,7 @@ async function saveRefund() {
 }
 
 function close() {
-  if (!composerBusy.value && !statusBusy.value && !refundBusy.value && !feedbackBusy.value)
+  if (!composerBusy.value && !statusBusy.value && !refundBusy.value && !markingBusy.value)
     emit('close');
 }
 function goToMenu() {
@@ -90,7 +103,11 @@ async function loadDetail(id) {
   const request = ++detailRequest;
   detailLoading.value = true;
   try {
-    const data = await afterSalesApi.detail(id);
+    const data = await afterSalesApi.detail(
+      id,
+      undefined,
+      props.messageId ? Number(props.messageId) : undefined,
+    );
     if (
       version !== detailVersion ||
       request !== detailRequest ||
@@ -104,7 +121,20 @@ async function loadDetail(id) {
     else if ((data.purchaseRefundAmount ?? '') === refundOriginal.value)
       refundVersion.value = data.version;
     detailFailed.value = false;
+    if (props.messageId) return;
     await scrollBottom();
+    if (
+      data.records.length &&
+      version === detailVersion &&
+      request === detailRequest &&
+      String(props.ticketId) === String(id) &&
+      !document.hidden
+    )
+      void unread.markRead(
+        'purchase-after-sales',
+        data.id,
+        data.records[data.records.length - 1].id,
+      );
   } catch (error) {
     if (version !== detailVersion || request !== detailRequest) return;
     detailFailed.value = true;
@@ -151,7 +181,7 @@ async function markFeedback(replied = false) {
     !canFeedback.value ||
     ticket[replied ? 'purchaseReplied' : 'supplierFeedback'] ||
     !ticket.item.manualEditable ||
-    feedbackBusy.value ||
+    markingBusy.value ||
     statusBusy.value ||
     composerBusy.value ||
     refundBusy.value ||
@@ -172,13 +202,29 @@ async function markFeedback(replied = false) {
     feedbackBusy.value = false;
   }
 }
+async function changeStage(saleStage) {
+  const ticket = detail.value;
+  if (!ticket?.item.manualEditable || saleStage === ticket.saleStage || markingBusy.value) return;
+  stageBusy.value = true;
+  try {
+    const result = await afterSalesApi.saleStage(ticket.id, { saleStage, version: ticket.version });
+    if (detail.value?.id === ticket.id) detail.value.saleStage = result.saleStage;
+    emit('changed');
+    if (detail.value?.id === ticket.id) await loadDetail(ticket.id);
+  } catch (error) {
+    if (error?.response?.status === 409 && detail.value?.id === ticket.id)
+      await loadDetail(ticket.id);
+  } finally {
+    stageBusy.value = false;
+  }
+}
 async function changeStatus() {
   if (
     !detail.value ||
     statusBusy.value ||
     composerBusy.value ||
     refundBusy.value ||
-    feedbackBusy.value
+    markingBusy.value
   )
     return;
   const ticket = detail.value,
@@ -213,11 +259,13 @@ async function changeStatus() {
   }
 }
 watch(
-  () => props.ticketId,
-  (id) => {
+  [() => props.ticketId, () => props.messageId],
+  ([id], [previousId] = []) => {
     detailVersion++;
-    detail.value = null;
-    resetRefundDraft();
+    if (id !== previousId) {
+      detail.value = null;
+      resetRefundDraft();
+    }
     detailFailed.value = false;
     detailLoading.value = false;
     if (id) loadDetail(id);
@@ -238,10 +286,14 @@ onBeforeUnmount(() => {
     size="min(820px, 100vw)"
     class="after-sale-drawer"
     :close-on-click-modal="false"
-    :show-close="!composerBusy && !statusBusy && !refundBusy && !feedbackBusy"
-    :close-on-press-escape="!composerBusy && !statusBusy && !refundBusy && !feedbackBusy"
+    :show-close="!composerBusy && !statusBusy && !refundBusy && !markingBusy"
+    :close-on-press-escape="!composerBusy && !statusBusy && !refundBusy && !markingBusy"
     append-to-body
-    @close="close"
+    @opened="opened = true"
+    @close="
+      opened = false;
+      close();
+    "
   >
     <div v-loading="detailLoading" class="ticket-panel">
       <template v-if="detail">
@@ -275,6 +327,30 @@ onBeforeUnmount(() => {
                 {{ detail.purchaseReplied ? '是' : '否' }}
               </dd>
             </div>
+            <div class="ticket-stage">
+              <dt>销售阶段</dt>
+              <dd>
+                <el-radio-group
+                  v-if="detail.item.manualEditable"
+                  :model-value="detail.saleStage"
+                  aria-label="销售阶段"
+                  size="large"
+                  :disabled="
+                    markingBusy || detailLoading || statusBusy || composerBusy || refundBusy
+                  "
+                  @change="changeStage"
+                >
+                  <el-radio-button
+                    v-for="stage in ['售前', '售中', '售后']"
+                    :key="stage"
+                    :value="stage"
+                  >
+                    {{ stage }}
+                  </el-radio-button>
+                </el-radio-group>
+                <template v-else>{{ detail.saleStage || '未设置' }}</template>
+              </dd>
+            </div>
           </dl>
           <div class="ticket-refund">
             <label for="purchase-refund-amount">采购退款金额</label>
@@ -286,14 +362,12 @@ onBeforeUnmount(() => {
                 maxlength="19"
                 placeholder="无退款请填0"
                 aria-label="采购退款金额"
-                :disabled="
-                  refundBusy || statusBusy || composerBusy || detailLoading || feedbackBusy
-                "
+                :disabled="refundBusy || statusBusy || composerBusy || detailLoading || markingBusy"
               />
               <el-button
                 :loading="refundBusy"
                 :disabled="
-                  !refundDirty || statusBusy || composerBusy || detailLoading || feedbackBusy
+                  !refundDirty || statusBusy || composerBusy || detailLoading || markingBusy
                 "
                 @click="saveRefund"
                 >保存金额</el-button
@@ -301,9 +375,7 @@ onBeforeUnmount(() => {
               <el-button
                 v-if="refundDirty"
                 text
-                :disabled="
-                  refundBusy || statusBusy || composerBusy || detailLoading || feedbackBusy
-                "
+                :disabled="refundBusy || statusBusy || composerBusy || detailLoading || markingBusy"
                 @click="resetRefundDraft"
                 >恢复已保存金额</el-button
               >
@@ -314,7 +386,7 @@ onBeforeUnmount(() => {
           <div class="ticket-actions">
             <el-button
               v-if="showMenu"
-              :disabled="composerBusy || statusBusy || refundBusy || feedbackBusy"
+              :disabled="composerBusy || statusBusy || refundBusy || markingBusy"
               @click="goToMenu"
               >前往采购售后菜单</el-button
             >
@@ -332,7 +404,7 @@ onBeforeUnmount(() => {
                 statusBusy ||
                 refundBusy ||
                 detailLoading ||
-                feedbackBusy
+                markingBusy
               "
               @click="markFeedback()"
               >已反馈</el-button
@@ -348,20 +420,41 @@ onBeforeUnmount(() => {
                 statusBusy ||
                 refundBusy ||
                 detailLoading ||
-                feedbackBusy
+                markingBusy
               "
               @click="markFeedback(true)"
               >已回复</el-button
             >
             <el-button
-              :disabled="composerBusy || statusBusy || refundBusy || feedbackBusy"
+              v-if="messageId && unread.total('/purchase-after-sales')"
+              type="primary"
+              :disabled="
+                !ready || detailLoading || composerBusy || statusBusy || refundBusy || markingBusy
+              "
+              @click="openNext('/purchase-after-sales')"
+              >下一条未读（{{ unread.total('/purchase-after-sales') }}）</el-button
+            >
+            <el-button v-if="messageId && failed" @click="loadDetail(detail.id)"
+              >重试定位</el-button
+            >
+            <el-button
+              v-if="messageId"
+              :disabled="composerBusy || statusBusy || refundBusy || markingBusy"
+              @click="goToMenu"
+              >返回最新对话</el-button
+            >
+            <el-button
+              v-else
+              :disabled="composerBusy || statusBusy || refundBusy || markingBusy"
               @click="loadDetail(detail.id)"
-              >刷新记录</el-button
+              >{{
+                unread.count('purchase-after-sales', detail.id) ? '查看新消息' : '刷新记录'
+              }}</el-button
             ><el-button
               v-if="detail.item.manualEditable"
               type="primary"
               :loading="statusBusy"
-              :disabled="composerBusy || detailLoading || refundBusy || feedbackBusy"
+              :disabled="composerBusy || detailLoading || refundBusy || markingBusy"
               @click="changeStatus"
               >{{ detail.status === 'open' ? '售后完毕' : '重新打开' }}</el-button
             >
@@ -394,7 +487,11 @@ onBeforeUnmount(() => {
             <article
               v-else
               class="record-message"
-              :class="{ mine: record.actorId === auth.user.id }"
+              :data-message-id="record.id"
+              :class="{
+                mine: record.actorId === auth.user.id,
+                'unread-target': Number(messageId) === record.id,
+              }"
             >
               <div class="record-author">
                 {{ record.actorName }} · {{ roleLabels[record.actorRole] || record.actorRole }} ·
@@ -434,7 +531,7 @@ onBeforeUnmount(() => {
             :submit="(body) => afterSalesApi.reply(detail.id, body)"
             :disabled="
               statusBusy ||
-              feedbackBusy ||
+              markingBusy ||
               refundBusy ||
               detailLoading ||
               detail.status !== 'open' ||
@@ -473,6 +570,22 @@ onBeforeUnmount(() => {
   flex: 1 1 280px;
   min-width: 0;
   gap: 8px;
+}
+.ticket-procurement > .ticket-stage {
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 16px;
+}
+.ticket-stage :deep(.el-radio-button__inner) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 76px;
+  min-height: 44px;
+  padding: 8px 16px;
+  font-size: 16px;
+  box-sizing: border-box;
 }
 .ticket-procurement dt {
   flex-shrink: 0;
@@ -530,6 +643,10 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   flex-direction: column;
   margin-bottom: 18px;
+}
+.unread-target .record-bubble {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
 }
 .record-message.mine {
   align-items: flex-end;

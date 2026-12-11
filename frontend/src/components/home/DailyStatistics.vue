@@ -6,6 +6,7 @@ import StoreOwnerSelect from './StoreOwnerSelect.vue';
 import BusinessDatePicker from '../BusinessDatePicker.vue';
 
 const props = defineProps({ byStore: Boolean, managed: Boolean, sharedReport: Object });
+const marketplace = ref('US');
 const loading = ref(false),
   localReport = ref(null);
 const report = computed(() => (props.managed ? props.sharedReport : localReport.value));
@@ -72,7 +73,7 @@ async function load() {
   if (loading.value) return;
   loading.value = true;
   try {
-    localReport.value = await loadHomeReport();
+    localReport.value = await loadHomeReport({ marketplace: marketplace.value });
     page.value = Math.min(
       page.value,
       Math.max(1, Math.ceil(filtered.value.length / pageSize.value)),
@@ -105,6 +106,18 @@ onMounted(() => {
       >
     </div>
     <div v-if="!managed" class="management-filters">
+      <el-select
+        v-model="marketplace"
+        aria-label="统计站点"
+        style="width: 180px"
+        :disabled="loading"
+        @change="load"
+      >
+        <el-option label="美国站（USD）" value="US" /><el-option
+          label="加拿大站（CAD）"
+          value="CA"
+        />
+      </el-select>
       <StoreOwnerSelect v-if="byStore" v-model="ownerId" :stores="report?.stores || []" />
       <el-select
         v-if="byStore"
@@ -177,7 +190,7 @@ onMounted(() => {
           <el-table-column
             v-for="[key, label, width] in columns"
             :key="key"
-            :label="label"
+            :label="label.replace('USD', report?.currency || 'USD')"
             :min-width="width"
             align="right"
           >

@@ -15,7 +15,8 @@ import {
 } from '../src/models.js';
 import { StoreSnapshot } from '../src/services/home/model.js';
 import { migrateStores } from '../src/migrations.js';
-import { saveStore, listStores } from '../src/services/stores.js';
+import { saveStore, listStores, unbindStore } from '../src/services/stores.js';
+import { WalmartSync } from '../src/services/walmart/models.js';
 import { readHome, snapshotSource } from '../src/services/home/index.js';
 import { settlementSummary } from '../../frontend/src/utils/settlement-summary.js';
 const isolated = /^my_order_summary_test_\d+$/.test(config.db.database);
@@ -89,10 +90,20 @@ async function add(store, number, time, amount, status = 'Acknowledged', sku = '
   return item;
 }
 test('旧店铺默认自有，迁移可重复；标记保存、读取和日志保留，旧客户端不清除标记', async () => {
-  await db.getQueryInterface().removeColumn('stores', 'isThirdParty');
+  const query = db.getQueryInterface();
+  for (const index of await query.showIndex('stores')) {
+    if (
+      index.unique &&
+      index.fields.map((field) => field.attribute).join(',') === 'marketplace,walmartStoreName'
+    )
+      await query.removeIndex('stores', index.name);
+  }
+  await query.removeColumn('stores', 'marketplace');
+  await query.removeColumn('stores', 'isThirdParty');
   await migrateStores();
   await migrateStores();
   assert.equal((await stores.A.reload()).isThirdParty, false);
+  assert.equal((await stores.A.reload()).marketplace, 'US');
   const data = await saveStore(
     null,
     {
@@ -137,6 +148,49 @@ test('旧店铺默认自有，迁移可重复；标记保存、读取和日志�
     ownerId: other.id,
     isThirdParty: true,
   });
+});
+
+test('解绑只清除 API 并停用同步，保留历史店铺；同名 Walmart 店可独立绑定加拿大站', async () => {
+  const us = await saveStore(
+    null,
+    {
+      marketplace: 'US',
+      walmartStoreName: '同名平台店',
+      systemStoreName: '历史美国店',
+      clientId: 'us-client',
+      clientSecret: 'us-secret',
+    },
+    admin,
+  );
+  await WalmartSync.create({
+    storeId: us.id,
+    enabled: true,
+    startedAt: new Date('2026-10-01T00:00:00Z'),
+    actorId: admin.id,
+  });
+  const result = await unbindStore(us.id, { version: us.version }, admin);
+  const oldStore = await Store.findByPk(us.id);
+  const sync = await WalmartSync.findByPk(us.id);
+  assert.equal(oldStore.clientId, null);
+  assert.equal(oldStore.clientSecret, null);
+  assert.equal(oldStore.marketplace, 'US');
+  assert.equal(oldStore.systemStoreName, '历史美国店');
+  assert.equal(sync.enabled, false);
+  assert.equal(result.version, us.version + 1);
+  const ca = await saveStore(
+    null,
+    {
+      marketplace: 'CA',
+      walmartStoreName: '同名平台店',
+      systemStoreName: '加拿大新店',
+      clientId: 'ca-client',
+      clientSecret: 'ca-secret',
+    },
+    admin,
+  );
+  assert.equal(ca.marketplace, 'CA');
+  assert.equal(ca.systemStoreName, '加拿大新店');
+  assert.ok(await AuditLog.findOne({ where: { action: 'unbind_store_api', entityId: String(us.id) } }));
 });
 test('日期按PST起止包含当天，跨SKU去重，同日按销售额降序；订单列表实时读取标记且不改身份', async () => {
   await add(stores.A, 'OLD', '2026-10-01T09:00:00Z', '500');

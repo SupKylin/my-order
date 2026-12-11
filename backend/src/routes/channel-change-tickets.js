@@ -1,3 +1,4 @@
+import { nextUnread, unreadByTicket, markTicketRead } from '../services/ticket-unread.js';
 import { exportOrders } from '../services/order-export.js';
 import { beginExport } from '../services/export-progress.js';
 import { Router } from 'express';
@@ -41,6 +42,22 @@ export function createChannelChangesRouter() {
     res.json(await batchCloseChannelChanges(req.body, req.user)),
   );
   router.get('/options', async (req, res) => res.json(await channelChangeOptions(req.user)));
+  router.get('/unread', async (req, res) =>
+    res.json(await unreadByTicket('channel-change-tickets', req.user)),
+  );
+  router.get('/unread/next', async (req, res) =>
+    res.json(await nextUnread('channel-change-tickets', req.user, req.query.ticketId)),
+  );
+  router.put('/:id/read', async (req, res) => {
+    await markTicketRead(
+      'channel-change-tickets',
+      req.params.id,
+      req.body?.recordId,
+      req.user,
+      req.body?.single === true,
+    );
+    res.sendStatus(204);
+  });
   router.get('/:id', async (req, res) =>
     res.json(await getChannelChange(req.params.id, req.query, req.user)),
   );

@@ -39,7 +39,7 @@ export function returnStatus(line) {
 }
 
 /** 只保存关联与展示所需信息；不保留客户姓名、地址、邮件等原始响应。 */
-export function compactReturn(record) {
+export function compactReturn(record, expectedCurrency = 'USD') {
   const returnOrderId = identity(record.returnOrderId, '单号');
   const customerOrderId = identity(record.customerOrderId, '客户订单号');
   assert(
@@ -56,7 +56,11 @@ export function compactReturn(record) {
     let amount = null,
       currency = totals[0]?.value?.currencyUnit || null;
     try {
-      if (totals.length === 1 && currency === 'USD' && totals[0].value.currencyAmount != null)
+      if (
+        totals.length === 1 &&
+        currency === expectedCurrency &&
+        totals[0].value.currencyAmount != null
+      )
         amount = amountText(amountUnits(totals[0].value.currencyAmount));
     } catch {
       /* 缺失或异常金额不阻止展示真实状态，不伪装为零。 */
@@ -86,6 +90,7 @@ export function compactReturn(record) {
 
 /** 修改时间增量查询，包含WFS；完整分页后才交给持久化，失败不推进游标。 */
 export async function fetchReturnOrders(client, from, until, stillEnabled = async () => true) {
+  if (client.marketplace === 'CA') return fetchCanadaReturnOrders(client, until, stillEnabled);
   const records = new Map();
   let pages = 0;
   for (let start = Number(from); start <= Number(until); start += 7 * DAY) {
@@ -112,7 +117,7 @@ export async function fetchReturnOrders(client, from, until, stillEnabled = asyn
       expected ??= Number(count);
       assert(expected === Number(count), '退货退款分页期间数据变化，请重试');
       for (const raw of body.returnOrders) {
-        const record = compactReturn(raw);
+        const record = compactReturn(raw, client.currency || 'USD');
         assert(
           !records.has(record.returnOrderId) ||
             JSON.stringify(records.get(record.returnOrderId)) === JSON.stringify(record),
@@ -147,7 +152,7 @@ export async function syncOrderReturns({
   reader = fetchReturnOrders,
 }) {
   const credentialKey = createHash('sha256')
-    .update(JSON.stringify([store.clientId, store.clientSecret]))
+    .update(JSON.stringify([store.clientId, store.clientSecret, store.marketplace || 'US']))
     .digest('hex');
   const sameCredentials = state.returnsCredentialKey === credentialKey;
   const from =
@@ -314,4 +319,80 @@ export async function syncOrderReturns({
   // 未关联记录已持久化，后续轮次重试；接口失败则不会到这里。
   await state.update({ returnsCursorAt: end, returnsCredentialKey: credentialKey });
   return result;
+}
+
+// 加拿大接口使用创建时间；每次回查接收起点以来的退货，避免漏掉旧退货的新状态。
+async function fetchCanadaReturnOrders(client, until, stillEnabled) {
+  const records = new Map(),
+    orders = new Map();
+  let pages = 0;
+  for (let start = WALMART_ORDER_START_MS; start <= Number(until); start += 31 * DAY) {
+    for (const wfs of [false, true]) {
+      const params = new URLSearchParams({
+        returnCreationStartDate: new Date(start).toISOString(),
+        returnCreationEndDate: new Date(Math.min(start + 31 * DAY, Number(until))).toISOString(),
+        limit: '100',
+        ...(wfs ? { isWFSEnabled: 'Y' } : {}),
+      });
+      let path = `/v3/returns?${params}`;
+      const seen = new Set();
+      while (path) {
+        assert(await stillEnabled(), '退货退款同步已暂停');
+        assert(!seen.has(path) && ++pages <= 1000, '加拿大退货分页异常，未推进同步进度');
+        seen.add(path);
+        const body = await client.request(path);
+        assert(body.meta && Array.isArray(body.returnOrders), '加拿大退货接口响应格式无效');
+        for (const raw of body.returnOrders) {
+          const lines = Array.isArray(raw.returnOrderLines) ? raw.returnOrderLines : [];
+          const resolved = [];
+          for (const line of lines) {
+            let sku = line.item?.sku;
+            if (!sku) {
+              const po = identity(line.purchaseOrderId, 'PO');
+              if (!orders.has(po)) orders.set(po, await client.order(po));
+              sku = orders
+                .get(po)
+                .orderLines?.orderLine?.find(
+                  (entry) => String(entry.lineNumber) === String(line.purchaseOrderLineNumber),
+                )?.item?.sku;
+            }
+            resolved.push({
+              ...line,
+              item: { ...line.item, sku },
+              quantity: {
+                ...line.quantity,
+                measurementValue: line.quantity?.measurementValue ?? line.quantity?.amount,
+              },
+            });
+          }
+          const record = compactReturn({ ...raw, returnOrderLines: resolved }, 'CAD');
+          assert(
+            !records.has(record.returnOrderId) ||
+              JSON.stringify(records.get(record.returnOrderId)) === JSON.stringify(record),
+            '加拿大退货跨页记录变化，请重试',
+          );
+          records.set(record.returnOrderId, record);
+        }
+        const cursor = body.meta.nextCursor || body.meta.nextCursorMark;
+        if (!cursor) break;
+        assert(typeof cursor === 'string', '加拿大退货游标无效');
+        const target = new URL(
+          cursor.startsWith('?')
+            ? `/v3/returns${cursor}`
+            : cursor.startsWith('/') || /^https?:/i.test(cursor)
+              ? cursor
+              : `/v3/returns?${new URLSearchParams({ cursor })}`,
+          origin,
+        );
+        assert(
+          target.origin === origin && target.pathname === '/v3/returns',
+          '加拿大退货分页地址无效',
+        );
+        for (const [key, value] of params) target.searchParams.set(key, value);
+        path = target.pathname + target.search;
+      }
+    }
+    if (start + 31 * DAY >= Number(until)) break;
+  }
+  return [...records.values()];
 }

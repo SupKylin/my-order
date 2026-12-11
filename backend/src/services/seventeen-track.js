@@ -3,6 +3,7 @@ import { applyTrackingFilters } from './order-tracking-filter.js';
 import { scanEvidence, trackingSummary } from '../lib/custom-tracking.js';
 import { config } from '../config.js';
 import { AppError, assert } from '../errors.js';
+import { storeScope } from '../permissions.js';
 import { getItem } from './orders.js';
 import { QueryTypes, Op, col, fn, where as sqlWhere } from 'sequelize';
 import { deliverySnapshot, deliveryDisplay } from '../lib/tracking-delivery.js';
@@ -668,7 +669,7 @@ export async function listTrackingItems(query, user) {
       as: 'store',
       attributes: [],
       required: true,
-      where: { ownerId: user.id },
+      where: storeScope(user, 'store'),
     });
   const now = Date.now();
   const filters = await applyTrackingFilters({ where, include }, query, now);

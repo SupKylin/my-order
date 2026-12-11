@@ -71,7 +71,7 @@ export function createDashboardRouter() {
     });
     // 筛选选项以店铺管理为准，使用系统店铺名与订单字段匹配。
     const storeOptions = await Store.findAll({
-      ...(names ? { where: { ownerId: req.user.id } } : {}),
+      ...(names ? { where: { systemStoreName: [...names] } } : {}),
       attributes: ['systemStoreName', 'isThirdParty'],
       order: [['systemStoreName', 'ASC']],
     });

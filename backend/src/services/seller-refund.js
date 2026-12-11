@@ -20,7 +20,7 @@ export async function enrichSellerRefunds(rows) {
   if (!names.length) return rows;
   const stores = await Store.findAll({
     where: { systemStoreName: { [Op.in]: names } },
-    attributes: ['id', 'systemStoreName', 'clientId', 'clientSecret'],
+    attributes: ['id', 'systemStoreName', 'clientId', 'clientSecret', 'marketplace'],
   });
   const snapshots = await StoreSnapshot.findAll({
     where: { storeId: { [Op.in]: stores.map((s) => s.id) } },

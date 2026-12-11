@@ -1,4 +1,6 @@
 <script setup>
+import { useUnreadFocus, useUnreadNavigation } from '../../composables/useUnreadNavigation';
+import { useTicketUnread } from '../../stores/ticket-unread';
 import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -11,7 +13,8 @@ import { useAuth } from '../../stores/auth';
 import { useMeta } from '../../stores/meta';
 import { fmtDate, fmtBeijingDate } from '../../utils/format';
 import AfterSaleComposer from './AfterSaleComposer.vue';
-const props = defineProps({ ticketId: [String, Number], showMenu: Boolean });
+const unread = useTicketUnread();
+const props = defineProps({ ticketId: [String, Number], messageId: String, showMenu: Boolean });
 const emit = defineEmits(['close', 'changed', 'loaded']);
 const router = useRouter(),
   auth = useAuth(),
@@ -23,6 +26,14 @@ const detail = ref(null),
   olderLoading = ref(false);
 const recordsBox = ref(null),
   detailFailed = ref(false);
+const openNext = useUnreadNavigation();
+const { opened, ready, failed } = useUnreadFocus(
+  'channel-change-tickets',
+  props,
+  recordsBox,
+  detail,
+  detailLoading,
+);
 let detailVersion = 0,
   detailRequest = 0;
 const roleLabels = { admin: '管理员', supervisor: '主管', operations: '运营', purchasing: '采购' };
@@ -89,7 +100,14 @@ async function loadDetail(id) {
   const request = ++detailRequest;
   detailLoading.value = true;
   try {
-    const [data] = await Promise.all([channelChangesApi.detail(id), meta.load(true)]);
+    const [data] = await Promise.all([
+      channelChangesApi.detail(
+        id,
+        undefined,
+        props.messageId ? Number(props.messageId) : undefined,
+      ),
+      meta.load(true),
+    ]);
     if (
       version !== detailVersion ||
       request !== detailRequest ||
@@ -99,7 +117,20 @@ async function loadDetail(id) {
     detail.value = data;
     emit('loaded', data);
     detailFailed.value = false;
+    if (props.messageId) return;
     await scrollBottom();
+    if (
+      data.records.length &&
+      version === detailVersion &&
+      request === detailRequest &&
+      String(props.ticketId) === String(id) &&
+      !document.hidden
+    )
+      void unread.markRead(
+        'channel-change-tickets',
+        data.id,
+        data.records[data.records.length - 1].id,
+      );
   } catch (error) {
     if (version !== detailVersion || request !== detailRequest) return;
     detailFailed.value = true;
@@ -163,10 +194,10 @@ async function changeStatus() {
   }
 }
 watch(
-  () => props.ticketId,
-  (id) => {
+  [() => props.ticketId, () => props.messageId],
+  ([id], [previousId] = []) => {
     detailVersion++;
-    detail.value = null;
+    if (id !== previousId) detail.value = null;
     detailFailed.value = false;
     detailLoading.value = false;
     if (id) loadDetail(id);
@@ -190,7 +221,11 @@ onBeforeUnmount(() => {
     :show-close="!composerBusy && !statusBusy && !applyBusy"
     :close-on-press-escape="!composerBusy && !statusBusy && !applyBusy"
     append-to-body
-    @close="close"
+    @opened="opened = true"
+    @close="
+      opened = false;
+      close();
+    "
   >
     <div v-loading="detailLoading" class="ticket-panel">
       <template v-if="detail">
@@ -298,9 +333,28 @@ onBeforeUnmount(() => {
               detail.status === 'open' ? '处理中' : '已关闭'
             }}</el-tag
             ><el-button
+              v-if="messageId && unread.total('/channel-change-tickets')"
+              type="primary"
+              :disabled="!ready || detailLoading || composerBusy || statusBusy || applyBusy"
+              @click="openNext('/channel-change-tickets')"
+              >下一条未读（{{ unread.total('/channel-change-tickets') }}）</el-button
+            >
+            <el-button v-if="messageId && failed" @click="loadDetail(detail.id)"
+              >重试定位</el-button
+            >
+            <el-button
+              v-if="messageId"
+              :disabled="composerBusy || statusBusy || applyBusy"
+              @click="goToMenu"
+              >返回最新对话</el-button
+            >
+            <el-button
+              v-else
               :disabled="composerBusy || statusBusy || applyBusy"
               @click="loadDetail(detail.id)"
-              >刷新记录</el-button
+              >{{
+                unread.count('channel-change-tickets', detail.id) ? '查看新消息' : '刷新记录'
+              }}</el-button
             ><el-button
               v-if="detail.item.manualEditable"
               type="primary"
@@ -338,7 +392,11 @@ onBeforeUnmount(() => {
             <article
               v-else
               class="record-message"
-              :class="{ mine: record.actorId === auth.user.id }"
+              :data-message-id="record.id"
+              :class="{
+                mine: record.actorId === auth.user.id,
+                'unread-target': Number(messageId) === record.id,
+              }"
             >
               <div class="record-author">
                 {{ record.actorName }} · {{ roleLabels[record.actorRole] || record.actorRole }} ·
@@ -480,6 +538,10 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   flex-direction: column;
   margin-bottom: 18px;
+}
+.unread-target .record-bubble {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
 }
 .record-message.mine {
   align-items: flex-end;

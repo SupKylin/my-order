@@ -120,6 +120,8 @@ export function installAuditHooks() {
 export function auditRequests(req, res, next) {
   if (
     ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ||
+    (req.method === 'PUT' &&
+      /^\/(purchase-after-sales|channel-change-tickets)\/\d+\/read\/?$/.test(req.path)) ||
     /^\/stores\/[^/]+\/walmart\/(sync|preview)\/?$/.test(req.path)
   )
     return auditContext.run(undefined, next);

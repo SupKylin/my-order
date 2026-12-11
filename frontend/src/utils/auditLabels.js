@@ -23,6 +23,8 @@ export const auditActions = {
   walmart_sync_config: '调整同步配置',
   create_store: '新增店铺',
   edit_store: '编辑店铺',
+  unbind_store_api: '解绑店铺 API',
+  set_store_operators: '分配店铺可视运营',
   create_user: '新增账号',
   edit_user: '编辑账号',
   save_risk_address: '维护风险地址',

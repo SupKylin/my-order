@@ -1,5 +1,5 @@
 import { DataTypes, Op, col } from 'sequelize';
-import { db, DictionaryOption, ImportTemplate, OrderItem, Store } from './models.js';
+import { db, DictionaryOption, ImportTemplate, OrderItem, Store, StoreOperator } from './models.js';
 import { dictionaryKinds } from './dictionaries.js';
 import { fields, PURCHASE_SHIPPED_NO_TRACKING_STATUS } from './fields.js';
 import { migrateOrderIdentity } from './migrations/order-identity.js';
@@ -55,12 +55,19 @@ export async function migrateDictionaries() {
   }
 }
 
-/** 店铺配置是独立业务表，只创建表，不改写已有订单数据。 */
+/** 复合唯一索引由迁移在补齐站点列后创建，兼容缺少 marketplace 的旧表。 */
 export async function migrateStores() {
   await Store.sync();
+  await StoreOperator.sync();
   await migrateProfit('stores');
   const query = db.getQueryInterface();
   const columns = await query.describeTable('stores');
+  if (!columns.marketplace)
+    await query.addColumn('stores', 'marketplace', {
+      type: DataTypes.STRING(2),
+      allowNull: false,
+      defaultValue: 'US',
+    });
   if (!columns.isThirdParty)
     await query.addColumn('stores', 'isThirdParty', {
       type: DataTypes.BOOLEAN,
@@ -90,6 +97,27 @@ export async function migrateStores() {
       });
     }
   }
+  const indexes = await query.showIndex('stores');
+  for (const index of indexes) {
+    if (
+      index.unique &&
+      index.fields.length === 1 &&
+      index.fields[0].attribute === 'walmartStoreName'
+    )
+      await query.removeIndex('stores', index.name);
+  }
+  const currentIndexes = await query.showIndex('stores');
+  if (
+    !currentIndexes.some(
+      (index) =>
+        index.unique &&
+        index.fields.map((field) => field.attribute).join(',') === 'marketplace,walmartStoreName',
+    )
+  )
+    await query.addIndex('stores', ['marketplace', 'walmartStoreName'], {
+      name: 'stores_marketplace_walmart_name',
+      unique: true,
+    });
 }
 
 /** 仅扩展指定列的容量，保留旧数据；不使用 sync alter/force 重建业务表。 */
@@ -105,6 +133,11 @@ export async function migrateOrderFields() {
   await migrateProcurementFields();
   const query = db.getQueryInterface();
   const itemColumns = await query.describeTable('order_items');
+  if (!itemColumns.currency)
+    await query.addColumn('order_items', 'currency', {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+    });
   if (!itemColumns.walmartSku) {
     await query.addColumn('order_items', 'walmartSku', {
       type: DataTypes.STRING(191),
@@ -116,6 +149,8 @@ export async function migrateOrderFields() {
     );
   }
   const purchaseColumns = await query.describeTable('purchases');
+  if (!purchaseColumns.settlementFx)
+    await query.addColumn('purchases', 'settlementFx', { type: DataTypes.JSON, allowNull: true });
   if (!purchaseColumns.purchaseSku)
     await query.addColumn('purchases', 'purchaseSku', {
       type: DataTypes.STRING(191),
