@@ -213,28 +213,29 @@ function open(row) {
 function close() {
   router.replace({ path: '/purchase-after-sales' });
 }
-async function loadOptions() {
+async function loadOptions(refreshMeta = true) {
   optionsLoading.value = true;
   try {
     const options = await afterSalesApi.options();
     stores.value = options.stores;
     replyActors.value = options.replyActors;
-    await meta.load(true);
+    await meta.load(refreshMeta);
   } catch {
     /* 保留已有选项，错误由统一拦截器提示。 */
   } finally {
     optionsLoading.value = false;
   }
 }
-function reloadTicketsAndOptions() {
+function reloadTicketsAndOptions({ refreshMeta = true } = {}) {
   loadList();
-  loadOptions();
+  loadOptions(refreshMeta);
 }
 function refresh() {
   clearSelection();
   reloadTicketsAndOptions();
 }
-onMounted(refresh);
+// 进入菜单时配置已由路由加载，手动刷新仍强制获取最新选项。
+onMounted(() => reloadTicketsAndOptions({ refreshMeta: false }));
 onBeforeUnmount(() => {
   listVersion++;
 });

@@ -3,6 +3,7 @@ import { getMetadata } from '../api/meta';
 import { useTrackingLabels } from './tracking-labels';
 import { useAuth } from './auth';
 let pending;
+let pendingUser;
 export const useMeta = defineStore('meta', {
   state: () => ({
     rawFields: [],
@@ -23,15 +24,23 @@ export const useMeta = defineStore('meta', {
   },
   actions: {
     async load(force = false) {
-      if (!force && this.fields.length) return;
-      if (!pending)
-        pending = getMetadata().finally(() => {
-          pending = null;
-        });
-      const { fields, ...metadata } = await pending;
-      this.rawFields = fields || [];
-      Object.assign(this, metadata);
       const auth = useAuth();
+      const user = auth.user;
+      if (!user) return;
+      if (!force && this.fields.length) return;
+      if (!pending || pendingUser !== user) {
+        pendingUser = user;
+        const request = getMetadata().finally(() => {
+          if (pending === request) pending = null;
+        });
+        pending = request;
+      }
+      const { fields, ...metadata } = await pending;
+      if (auth.user !== user) return;
+      // 相同配置保持引用，避免重复读取让所有表头、下拉和单元格重新计算。
+      for (const [key, value] of Object.entries({ rawFields: fields || [], ...metadata })) {
+        if (JSON.stringify(this[key]) !== JSON.stringify(value)) this[key] = value;
+      }
       if (auth.user && this.currentRole) auth.user.role = this.currentRole;
     },
     async publishChange() {

@@ -6,6 +6,7 @@ import { api } from '../api/http';
 import { useMeta } from '../stores/meta';
 import { useAuth } from '../stores/auth';
 import { countShippingWarnings } from '../utils/shippingWarning';
+import { nextOrderWarningTime } from '../utils/orderWarningSchedule';
 import { canEditOrder, orderReadOnlyMessage } from '../utils/orderWritePolicy';
 import { canAssignChannel } from '../utils/permissions';
 
@@ -48,6 +49,25 @@ export function useOrders() {
     countShippingWarnings(shippingDates.value, warningNow.value),
   );
   let warningTimer;
+  let warningClockMounted = false;
+  function scheduleWarnings() {
+    clearTimeout(warningTimer);
+    if (!warningClockMounted || document.hidden) return;
+    tickClock();
+    const next = nextOrderWarningTime(
+      rows.value,
+      shippingDates.value,
+      assignmentSummary.value,
+      warningNow.value,
+    );
+    if (next !== null) {
+      warningTimer = setTimeout(
+        scheduleWarnings,
+        Math.min(2147483647, Math.max(1, Math.ceil(next - warningNow.value))),
+      );
+    }
+  }
+  watch([rows, shippingDates, assignmentSummary], scheduleWarnings, { flush: 'post' });
   const filters = reactive({
     q: '',
     orderNumbers: '',
@@ -128,10 +148,11 @@ export function useOrders() {
       if (generation === loadGeneration) listLoading.value = false;
     }
   }
-  async function refresh() {
+  async function refresh({ refreshMeta = true } = {}) {
     if (refreshing.value) return;
     refreshing.value = true;
     try {
+      await meta.load(refreshMeta);
       clearSelection();
       await load();
       Object.assign(stats, await orderApi.dashboard());
@@ -338,15 +359,18 @@ export function useOrders() {
     },
   );
   onMounted(async () => {
-    // 数量和明细颜色共用时钟，跨过截止时间时一起更新，无需再次请求全部记录。
-    warningTimer = setInterval(tickClock, 1000);
+    // 仅在实际显示变化的时间点更新，避免整张表格每秒重算。
+    warningClockMounted = true;
+    scheduleWarnings();
+    document.addEventListener('visibilitychange', scheduleWarnings);
     try {
       await meta.load();
       users.value = await api.get('/order-owners');
       // 兼容旧采购分配页面书签，重定向后仍可查看待分配记录。
       if (route.query.assignedTo === 'unassigned') filters.purchaseChannel = [true];
       appliedFilters.value = snapshotFilters();
-      await refresh();
+      // 路由已读取最新配置；仅手动刷新和业务操作强制重读。
+      await refresh({ refreshMeta: false });
     } finally {
       initializing.value = false;
     }
@@ -362,7 +386,9 @@ export function useOrders() {
     },
   );
   onUnmounted(() => {
-    clearInterval(warningTimer);
+    warningClockMounted = false;
+    clearTimeout(warningTimer);
+    document.removeEventListener('visibilitychange', scheduleWarnings);
     loadGeneration += 1;
   });
 

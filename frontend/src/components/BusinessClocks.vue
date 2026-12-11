@@ -5,10 +5,20 @@ import { businessClocks } from '../utils/businessTime';
 const now = ref(Date.now());
 const clocks = computed(() => businessClocks(now.value));
 let timer;
+function updateClock() {
+  clearTimeout(timer);
+  if (document.hidden) return;
+  now.value = Date.now();
+  timer = setTimeout(updateClock, 60000 - (now.value % 60000));
+}
 onMounted(() => {
-  timer = setInterval(() => (now.value = Date.now()), 1000);
+  updateClock();
+  document.addEventListener('visibilitychange', updateClock);
 });
-onUnmounted(() => clearInterval(timer));
+onUnmounted(() => {
+  clearTimeout(timer);
+  document.removeEventListener('visibilitychange', updateClock);
+});
 </script>
 
 <template>

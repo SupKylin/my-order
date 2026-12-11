@@ -319,24 +319,25 @@ function open(row) {
 function close() {
   router.replace({ path: '/channel-change-tickets' });
 }
-async function loadOptions() {
+async function loadOptions(refreshMeta = true) {
   optionsLoading.value = true;
   try {
     stores.value = (await channelChangesApi.options()).stores;
-    await meta.load(true);
+    await meta.load(refreshMeta);
   } catch {
     // 请求失败保留已有选项，由统一拦截器提示。
   } finally {
     optionsLoading.value = false;
   }
 }
-function refresh() {
+function refresh({ refreshMeta = true } = {}) {
   clearSelection();
   load();
-  loadOptions();
+  loadOptions(refreshMeta);
 }
 onMounted(() => {
-  refresh();
+  // 进入菜单时配置已由路由加载，手动刷新仍强制获取最新选项。
+  refresh({ refreshMeta: false });
   clockTimer = setInterval(tickClock, 1000);
 });
 onBeforeUnmount(() => {

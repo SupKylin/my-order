@@ -51,6 +51,7 @@ function onMenuClick(event, path) {
   void openNext(path);
 }
 let unreadTimer;
+const resumeUnread = () => unread.connect(true);
 watch(
   () => [auth.user?.id, auth.user?.role],
   () => {
@@ -61,12 +62,12 @@ watch(
 );
 onMounted(() => {
   unreadTimer = window.setInterval(unread.connect, 30000);
-  document.addEventListener('visibilitychange', unread.connect);
+  document.addEventListener('visibilitychange', resumeUnread);
 });
 onBeforeUnmount(() => {
   unread.closeStream();
   window.clearInterval(unreadTimer);
-  document.removeEventListener('visibilitychange', unread.connect);
+  document.removeEventListener('visibilitychange', resumeUnread);
 });
 const menus = [
   { path: '/home', label: '首页', icon: House },
