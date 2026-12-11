@@ -5,6 +5,26 @@ import { config } from '../../config.js';
 import { walmartImage } from '../product-image.js';
 
 const maxImageBytes = 5 * 1024 * 1024;
+const maxOriginalImageBytes = 15 * 1024 * 1024;
+
+/** 下载原图用于高分辨率导出，不做缩放或有损重编码。 */
+export async function downloadOriginalImage(url) {
+  const safeUrl = walmartImage(url);
+  if (!safeUrl) throw new Error('图片地址无效');
+  const response = await fetch(safeUrl, { redirect: 'error', signal: AbortSignal.timeout(12000) });
+  if (!response.ok || Number(response.headers.get('content-length')) > maxOriginalImageBytes) {
+    await response.body?.cancel();
+    throw new Error('原图下载失败或超过15 MB');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > maxOriginalImageBytes) throw new Error('原图超过15 MB');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 
 /** 单次下载有大小和超时上限，只允许官方地址且不跟随重定向。 */
 export async function downloadThumbnail(url) {
@@ -101,6 +121,10 @@ export function createThumbnailCache({
           load(url).finally(() => pending.delete(url)),
         );
       return pending.get(url);
+    },
+    getOriginal(value) {
+      const url = walmartImage(value);
+      return url ? downloadOriginalImage(url).catch(() => null) : Promise.resolve(null);
     },
   };
 }

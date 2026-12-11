@@ -9,6 +9,7 @@ import { applyTrackingFilters } from './order-tracking-filter.js';
 import { buildFilters } from './orders.js';
 import { getFieldDefinitions } from './dictionaries.js';
 import { createProductThumbnails } from '../lib/excel/product-thumbnails.js';
+import { addWpsCellImages } from '../lib/excel/wps-cell-images.js';
 
 const batchSize = 500;
 const maxRows = 1_048_575;
@@ -32,7 +33,8 @@ export const purchaseTemplateColumns = [
 
 export function exportRow(item, selectedColumns = columns) {
   const row = serializeItem(item);
-  return selectedColumns.map(({ key }) => {
+  return selectedColumns.map(({ key, imageField, imageIndex }) => {
+    if (imageField) return imageValues(row[imageField])[imageIndex] ?? '';
     if (key === 'addressRisk') return row.addressRisk ? '风险地址' : '';
     if (key === 'reviewStatus') return row.reviewStatus || '未审核';
     if (key === 'supplierAssignmentStatus') return row.supplierAssignmentStatus || '未分配';
@@ -59,6 +61,16 @@ export function exportRow(item, selectedColumns = columns) {
       }).format(value);
     return value ?? '';
   });
+}
+
+function imageValues(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string' || !value) return value ? [value] : [];
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed;
+  } catch {}
+  return [value];
 }
 
 /** 使用命名区域承载选项，避免内联列表的长度限制及名称中逗号被拆分。 */
@@ -118,8 +130,7 @@ export async function exportOrders(
   const selectedColumns = purchaseTemplate
     ? purchaseTemplateColumns
     : selectOrderExportColumns(input.exportFields);
-  let lastId = null;
-  const fetchBatch = () =>
+  const fetchBatch = (lastId = null) =>
     OrderItem.findAll({
       ...filters,
       where: lastId ? { [Op.and]: [filters.where, { id: { [Op.lt]: lastId } }] } : filters.where,
@@ -138,6 +149,38 @@ export async function exportOrders(
   assert(batch.length, '没有可导出的订单');
   const definitions = purchaseTemplate ? await getFieldDefinitions() : [];
 
+  const imageFields = purchaseTemplate
+    ? []
+    : selectedColumns
+        .filter(({ key }) => fields.find((field) => field.key === key)?.type === 'image')
+        .map(({ key }) => key);
+  const imageCounts = new Map(imageFields.map((key) => [key, 1]));
+  if (imageFields.length) {
+    let cursor = null;
+    let scanned = batch;
+    while (scanned.length) {
+      for (const item of scanned) {
+        const values = serializeItem(item);
+        for (const key of imageFields)
+          imageCounts.set(key, Math.max(imageCounts.get(key), imageValues(values[key]).length));
+      }
+      cursor = scanned.at(-1).id;
+      if (scanned.length < batchSize) break;
+      scanned = await fetchBatch(cursor);
+    }
+    batch = await fetchBatch();
+  }
+  const exportColumns = selectedColumns.flatMap((column) => {
+    if (!imageFields.includes(column.key)) return [column];
+    const count = imageCounts.get(column.key) || 1;
+    return Array.from({ length: count }, (_, index) => ({
+      ...column,
+      header: count > 1 ? `${column.header} ${index + 1}` : column.header,
+      imageField: column.key,
+      imageIndex: index,
+    }));
+  });
+
   res.setHeader(
     'Content-Type',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -150,9 +193,10 @@ export async function exportOrders(
   const workbook = purchaseTemplate
     ? new ExcelJS.stream.xlsx.WorkbookWriter({ stream: res, useStyles: true })
     : new ExcelJS.Workbook();
-  const imageColumn = selectedColumns.findIndex(({ key }) => key === 'productImage') + 1;
-  const thumbnails =
-    !purchaseTemplate && imageColumn > 0 ? createProductThumbnails(workbook, cache) : null;
+  const imageColumns = exportColumns
+    .map(({ imageField, imageIndex }, index) => ({ key: imageField, imageIndex, column: index + 1 }))
+    .filter(({ key }) => key);
+  const thumbnails = !purchaseTemplate && imageFields.length ? createProductThumbnails(workbook, cache) : null;
   const sheet = workbook.addWorksheet(purchaseTemplate ? '采购信息' : '订单明细', {
     views: [{ state: 'frozen', ySplit: 1 }],
   });
@@ -178,12 +222,12 @@ export async function exportOrders(
   }
   let historyCount = 0;
   let completedRows = 0;
-  sheet.columns = selectedColumns.map(({ key, header }) => ({
+  sheet.columns = exportColumns.map(({ key, header, imageField }) => ({
     header,
-    width: key === 'purchaseUrl' ? 40 : 22,
+    width: imageField ? 38 : key === 'purchaseUrl' ? 40 : 22,
     style: { numFmt: ['quantity', 'purchaseQuantity'].includes(key) ? '0' : '@' },
   }));
-  sheet.autoFilter = { from: 'A1', to: { row: 1, column: selectedColumns.length } };
+  sheet.autoFilter = { from: 'A1', to: { row: 1, column: exportColumns.length } };
   sheet.getRow(1).font = { bold: true };
   sheet.getRow(1).commit();
   const dropdowns = createDropdownSources(workbook, selectedColumns, definitions);
@@ -236,29 +280,39 @@ export async function exportOrders(
         historyCount++;
       }
     }
-    if (thumbnails)
-      await thumbnails.prepare(batch, (completedImages, imageCount) => {
+    if (thumbnails) {
+      const imageRows = batch.map((item) => {
+        const values = serializeItem(item);
+        return Object.fromEntries(imageColumns.map(({ key }) => [key, values[key]]));
+      });
+      await thumbnails.prepare(imageRows, imageFields, (completedImages, imageCount) => {
         progress({ stage: 'images', completedRows, totalRows: count, completedImages, imageCount });
       });
+    }
     for (const item of batch) {
-      const row = sheet.addRow(exportRow(item, selectedColumns));
+      const row = sheet.addRow(exportRow(item, exportColumns));
       for (const { column, validation } of dropdowns) {
         row.getCell(column).dataValidation = validation;
       }
-      if (thumbnails) thumbnails.add(sheet, row, imageColumn, item.productImage);
+      if (thumbnails) {
+        const values = serializeItem(item);
+        for (const { key, imageIndex, column } of imageColumns)
+          await thumbnails.add(sheet, row, column, imageValues(values[key])[imageIndex]);
+      }
       row.commit();
       completedRows += 1;
     }
     if (batch.length < batchSize) break;
-    lastId = batch.at(-1).id;
-    batch = await fetchBatch();
+    batch = await fetchBatch(batch.at(-1).id);
   } while (batch.length);
   progress({ stage: 'packing', completedRows, totalRows: count });
   if (purchaseTemplate) {
     sheet.commit();
     await workbook.commit();
   } else {
-    await workbook.xlsx.write(res);
+    let output = await workbook.xlsx.writeBuffer();
+    if (thumbnails) output = await addWpsCellImages(output, thumbnails.embedded);
+    res.write(output);
     res.end();
   }
   progress({ stage: 'done', completedRows, totalRows: count });
