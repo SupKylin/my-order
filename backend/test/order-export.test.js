@@ -34,7 +34,10 @@ test('两类导出均保留平台到货日期范围，不受当前分页影响',
     response.resume();
     const complete = finished(response);
     await exportOrders(
-      { filters: { deliveryStartDate: '2026-11-01', deliveryEndDate: '2026-11-16', page: 3 }, exportFields: ['orderNumber'] },
+      {
+        filters: { deliveryStartDate: '2026-11-01', deliveryEndDate: '2026-11-16', page: 3 },
+        exportFields: ['orderNumber'],
+      },
       response,
       purchaseTemplate,
     );
@@ -53,7 +56,10 @@ test('两类导出均保留平台到货日期范围，不受当前分页影响',
 test('订单导出嵌入官方图片缩略图，相同图片仅下载一次，下载失败保留原图链接', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'export-images-test-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const cache = createThumbnailCache({ directory });
+  const cache = createThumbnailCache({
+    directory,
+    originalDirectory: path.join(directory, 'originals'),
+  });
   const originals = { count: OrderItem.count, findAll: OrderItem.findAll, fetch: globalThis.fetch };
   const url = 'https://i5.walmartimages.com/product.png';
   const failedUrl = 'https://i5.walmartimages.com/failed.png';
@@ -98,7 +104,15 @@ test('订单导出嵌入官方图片缩略图，相同图片仅下载一次，�
     const sheetXml = await archive.file('xl/worksheets/sheet1.xml').async('string');
     assert.equal((cellImages.match(/<etc:cellImage>/g) || []).length, 2);
     assert.match(sheetXml, /_xlfn\.DISPIMG\("ID_/);
-    assert.equal(Object.keys(archive.files).filter((name) => /xl\/media\/wps-image-\d+\.png/.test(name)).length, 2);
+    assert.equal(
+      Object.keys(archive.files).filter((name) => /xl\/media\/wps-image-[a-f0-9]+\.png/.test(name))
+        .length,
+      1,
+    );
+    const mediaEntry = Object.values(archive.files).find((entry) =>
+      /xl\/media\/wps-image-[a-f0-9]+\.png/.test(entry.name),
+    );
+    assert.equal(mediaEntry._data.compression.magic, '\0\0');
     const parsedImages = await embeddedImages({ workbook, zip: archive }, sheet);
     assert.equal(parsedImages.images.get(`2:${column}`).length, 1);
     assert.equal(parsedImages.images.get(`3:${column}`).length, 1);
@@ -106,7 +120,10 @@ test('订单导出嵌入官方图片缩略图，相同图片仅下载一次，�
       assert.equal(sheet.getRow(index + 2).height, 140);
       assert.equal(sheet.getCell(index + 2, column).note, url);
     }
-    const metadata = await sharp(await archive.file('xl/media/wps-image-1.png').async('nodebuffer')).metadata();
+    const mediaPath = Object.keys(archive.files).find((name) =>
+      /xl\/media\/wps-image-[a-f0-9]+\.png/.test(name),
+    );
+    const metadata = await sharp(await archive.file(mediaPath).async('nodebuffer')).metadata();
     assert.equal(metadata.width, 150);
     assert.equal(metadata.height, 80);
     assert.equal(sheet.getCell(4, column).value.hyperlink, failedUrl);
@@ -292,28 +309,47 @@ test('图片字段排序到首列或末列时，图片嵌入选中的实际列',
 test('商品图、采购商品图片、采购订单截图和多张物流截图均嵌入各自字段单元格', async (t) => {
   const imageDirectory = path.join(config.storage, 'images');
   await fs.mkdir(imageDirectory, { recursive: true });
-  const filenames = ['export-test-purchase.png', 'export-test-tracking.png', 'export-test-tracking-2.png'];
+  const filenames = [
+    'export-test-purchase.png',
+    'export-test-tracking.png',
+    'export-test-tracking-2.png',
+  ];
   const imageBuffer = await sharp({
     create: { width: 1200, height: 800, channels: 3, background: '#336699' },
-  }).png().toBuffer();
-  await Promise.all(filenames.map((filename) => fs.writeFile(path.join(imageDirectory, filename), imageBuffer)));
-  t.after(() => Promise.all(filenames.map((filename) => fs.rm(path.join(imageDirectory, filename), { force: true }))));
+  })
+    .png()
+    .toBuffer();
+  await Promise.all(
+    filenames.map((filename) => fs.writeFile(path.join(imageDirectory, filename), imageBuffer)),
+  );
+  t.after(() =>
+    Promise.all(
+      filenames.map((filename) => fs.rm(path.join(imageDirectory, filename), { force: true })),
+    ),
+  );
 
   t.mock.method(OrderItem, 'count', async () => 1);
-  t.mock.method(OrderItem, 'findAll', async () => [{
-    id: 1,
-    productImage: 'https://i5.walmartimages.com/product.png',
-    order: { orderNumber: 'ALL-IMAGE-FIELDS' },
-    purchase: {
-      purchaseImage: JSON.stringify(['/uploads/images/export-test-purchase.png']),
-      purchaseScreenshot: '/uploads/images/export-test-purchase.png',
-      trackingScreenshot: JSON.stringify([
-        '/uploads/images/export-test-tracking.png',
-        '/uploads/images/export-test-tracking-2.png',
-      ]),
+  t.mock.method(OrderItem, 'findAll', async () => [
+    {
+      id: 1,
+      productImage: 'https://i5.walmartimages.com/product.png',
+      order: { orderNumber: 'ALL-IMAGE-FIELDS' },
+      purchase: {
+        purchaseImage: JSON.stringify(['/uploads/images/export-test-purchase.png']),
+        purchaseScreenshot: '/uploads/images/export-test-purchase.png',
+        trackingScreenshot: JSON.stringify([
+          '/uploads/images/export-test-tracking.png',
+          '/uploads/images/export-test-tracking-2.png',
+        ]),
+      },
     },
-  }]);
-  const exportFields = ['productImage', 'purchaseImage', 'purchaseScreenshot', 'trackingScreenshot'];
+  ]);
+  const exportFields = [
+    'productImage',
+    'purchaseImage',
+    'purchaseScreenshot',
+    'trackingScreenshot',
+  ];
   const response = new PassThrough();
   response.setHeader = () => {};
   const chunks = [];
@@ -330,17 +366,32 @@ test('商品图、采购商品图片、采购订单截图和多张物流截图�
   const archive = await JSZip.loadAsync(output);
   const sheetXml = await archive.file('xl/worksheets/sheet1.xml').async('string');
   const cells = ['A2', 'B2', 'C2', 'D2', 'E2'];
-  for (const address of cells) assert.match(sheetXml, new RegExp(`<c r="${address}"[^>]*><f>_xlfn\\.DISPIMG`));
+  for (const address of cells)
+    assert.match(sheetXml, new RegExp(`<c r="${address}"[^>]*><f>_xlfn\\.DISPIMG`));
   const cellImages = await archive.file('xl/cellimages.xml').async('string');
   assert.equal((cellImages.match(/<etc:cellImage>/g) || []).length, 5);
+  assert.equal(
+    Object.keys(archive.files).filter((name) => /xl\/media\/wps-image-[a-f0-9]+\.png/.test(name))
+      .length,
+    1,
+  );
   const sheet = workbook.getWorksheet('订单明细');
   assert.equal(sheet.getCell('B2').note, '/uploads/images/export-test-purchase.png');
   assert.deepEqual(sheet.getRow(1).values.slice(1), [
-    '商品图片', '采购商品图片', '采购订单截图', '物流截图 1', '物流截图 2',
+    '商品图片',
+    '采购商品图片',
+    '采购订单截图',
+    '物流截图 1',
+    '物流截图 2',
   ]);
   assert.equal(sheet.getCell('D2').note, '/uploads/images/export-test-tracking.png');
   assert.equal(sheet.getCell('E2').note, '/uploads/images/export-test-tracking-2.png');
-  const embeddedMetadata = await sharp(await archive.file('xl/media/wps-image-5.png').async('nodebuffer')).metadata();
+  const mediaPath = Object.keys(archive.files).find((name) =>
+    /xl\/media\/wps-image-[a-f0-9]+\.png/.test(name),
+  );
+  const embeddedMetadata = await sharp(
+    await archive.file(mediaPath).async('nodebuffer'),
+  ).metadata();
   assert.equal(embeddedMetadata.width, 1200);
   assert.equal(embeddedMetadata.height, 800);
 });
@@ -368,7 +419,10 @@ test('未勾选时导出全部匹配行，忽略页面分页并连续读取下�
     const chunks = [];
     response.on('data', (chunk) => chunks.push(chunk));
     const complete = finished(response);
-    await exportOrders({ filters: { q: 'BATCH', page: 1, pageSize: 1 }, exportFields: ['orderNumber'] }, response);
+    await exportOrders(
+      { filters: { q: 'BATCH', page: 1, pageSize: 1 }, exportFields: ['orderNumber'] },
+      response,
+    );
     await complete;
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(Buffer.concat(chunks));

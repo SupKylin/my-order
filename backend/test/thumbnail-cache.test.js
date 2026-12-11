@@ -36,6 +36,29 @@ test('并发请求和新缓存实例复用同一文件，地址变化重新下�
   assert.equal(calls, 4);
 });
 
+test('原图在导出之间持久缓存，并合并相同地址的并发下载', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'thumbnail-original-test-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  let calls = 0;
+  const options = {
+    directory: path.join(directory, 'thumbs'),
+    originalDirectory: path.join(directory, 'originals'),
+    downloadOriginal: async () => {
+      calls++;
+      return Buffer.from('original-image');
+    },
+  };
+  const url = 'https://i5.walmartimages.com/original';
+  const first = createThumbnailCache(options);
+  const [one, two] = await Promise.all([first.getOriginal(url), first.getOriginal(url)]);
+  assert.equal(one.toString(), 'original-image');
+  assert.equal(two.toString(), 'original-image');
+  assert.equal(calls, 1);
+  const second = createThumbnailCache(options);
+  assert.equal((await second.getOriginal(url)).toString(), 'original-image');
+  assert.equal(calls, 1);
+});
+
 test('共享限额且慢请求不阻塞空闲位置，图片过期重新生成', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'thumbnail-test-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));

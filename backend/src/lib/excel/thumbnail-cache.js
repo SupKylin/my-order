@@ -52,6 +52,8 @@ export async function downloadThumbnail(url) {
 /** 持久化缩略图；所有导出和后台预热共享并发限额及同地址的在途请求。 */
 export function createThumbnailCache({
   directory = path.join(config.storage, 'cache', 'product-thumbnails-v1'),
+  originalDirectory = path.join(config.storage, 'cache', 'original-images-v1'),
+  downloadOriginal = downloadOriginalImage,
   download = downloadThumbnail,
   concurrency = 6,
   ttl = 7 * 24 * 60 * 60 * 1000,
@@ -59,6 +61,7 @@ export function createThumbnailCache({
   now = Date.now,
 } = {}) {
   const pending = new Map();
+  const pendingOriginal = new Map();
   const failures = new Map();
   const queue = [];
   let active = 0;
@@ -124,7 +127,39 @@ export function createThumbnailCache({
     },
     getOriginal(value) {
       const url = walmartImage(value);
-      return url ? downloadOriginalImage(url).catch(() => null) : Promise.resolve(null);
+      if (!url) return Promise.resolve(null);
+      if (!pendingOriginal.has(url)) {
+        const filename = path.join(
+          originalDirectory,
+          createHash('sha256').update(url).digest('hex') + '.bin',
+        );
+        pendingOriginal.set(
+          url,
+          (async () => {
+            try {
+              const stat = await fs.stat(filename);
+              if (now() - stat.mtimeMs < ttl) return await fs.readFile(filename);
+            } catch {
+              /* 首次导出或原图缓存已清理时重新下载。 */
+            }
+            try {
+              const buffer = await downloadOriginal(url);
+              await fs.mkdir(originalDirectory, { recursive: true });
+              const temporary = filename + '.' + randomUUID() + '.tmp';
+              try {
+                await fs.writeFile(temporary, buffer);
+                await fs.rename(temporary, filename);
+              } finally {
+                await fs.rm(temporary, { force: true });
+              }
+              return buffer;
+            } catch {
+              return null;
+            }
+          })().finally(() => pendingOriginal.delete(url)),
+        );
+      }
+      return pendingOriginal.get(url);
     },
   };
 }
