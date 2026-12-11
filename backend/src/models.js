@@ -1,10 +1,11 @@
 import { Sequelize, DataTypes } from 'sequelize';
 import { config } from './config.js';
-import { fields, ROLES } from './fields.js';
+import { fields, ROLES, AFTER_SALE_STAGES } from './fields.js';
 import { decimalText } from './lib/decimal.js';
 import { storedChannels } from './lib/channels.js';
 import { priceFactorLevel } from './lib/price-factor.js';
 import { isWfsOrder } from './lib/order-write-policy.js';
+import { derivePurchaseFields } from './lib/purchase-derived.js';
 import { itemProfit } from './lib/order-profit.js';
 import { canClosePurchaseFailure } from './lib/order-closure.js';
 export const db = new Sequelize(config.db.database, config.db.username, config.db.password, {
@@ -137,6 +138,7 @@ export const Purchase = db.define(
     itemId: { type: DataTypes.INTEGER.UNSIGNED, unique: true, allowNull: false },
     ...attrs('purchase'),
     trackingNumberEnteredAt: DataTypes.DATE,
+    settlementFx: { type: DataTypes.JSON, allowNull: true },
     commissionRate: { type: DataTypes.DECIMAL(5, 2), allowNull: true },
     assignedTo: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
     assignedAt: { type: DataTypes.DATE, allowNull: true },
@@ -204,6 +206,28 @@ export const ProcurementConversationRecord = db.define(
     indexes: [{ unique: true, fields: ['ticketId', 'requestId'] }, { fields: ['ticketId', 'id'] }],
   },
 );
+export const TicketReadPosition = db.define(
+  'TicketReadPosition',
+  {
+    kind: { type: DataTypes.STRING(32), primaryKey: true },
+    userId: { type: DataTypes.INTEGER.UNSIGNED, primaryKey: true },
+    ticketId: { type: DataTypes.INTEGER.UNSIGNED, primaryKey: true },
+    lastRecordId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false },
+  },
+  { tableName: 'ticket_read_positions', timestamps: false },
+);
+
+export const TicketReadMessage = db.define(
+  'TicketReadMessage',
+  {
+    kind: { type: DataTypes.STRING(32), primaryKey: true },
+    userId: { type: DataTypes.INTEGER.UNSIGNED, primaryKey: true },
+    ticketId: { type: DataTypes.INTEGER.UNSIGNED, primaryKey: true },
+    recordId: { type: DataTypes.INTEGER.UNSIGNED, primaryKey: true },
+  },
+  { tableName: 'ticket_read_messages', timestamps: false },
+);
+
 export const PurchaseAfterSale = db.define(
   'PurchaseAfterSale',
   {
@@ -213,6 +237,7 @@ export const PurchaseAfterSale = db.define(
     version: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 1 },
     createdBy: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false },
     creatorName: { type: DataTypes.STRING(100), allowNull: false },
+    saleStage: { type: DataTypes.ENUM(...AFTER_SALE_STAGES), allowNull: true },
     supplierFeedbackAt: { type: DataTypes.DATE(3), allowNull: true },
     supplierFeedbackBy: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
     supplierFeedbackName: { type: DataTypes.STRING(100), allowNull: true },
@@ -357,11 +382,13 @@ export const DictionaryOption = db.define(
   },
   { tableName: 'dictionary_options', indexes: [{ unique: true, fields: ['kind', 'value'] }] },
 );
+// 站点与平台店铺名复合唯一索引由 migrateStores 在旧表补齐 marketplace 后创建。
 export const Store = db.define(
   'Store',
   {
     id: id(),
-    walmartStoreName: { type: DataTypes.STRING(191), allowNull: false, unique: true },
+    marketplace: { type: DataTypes.STRING(2), allowNull: false, defaultValue: 'US' },
+    walmartStoreName: { type: DataTypes.STRING(191), allowNull: false },
     systemStoreName: { type: DataTypes.STRING(191), allowNull: false, unique: true },
     ownerId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
     isThirdParty: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
@@ -372,6 +399,26 @@ export const Store = db.define(
   },
   { tableName: 'stores' },
 );
+export const StoreOperator = db.define(
+  'StoreOperator',
+  {
+    storeId: {
+      type: DataTypes.INTEGER.UNSIGNED,
+      primaryKey: true,
+      references: { model: Store, key: 'id' },
+      onDelete: 'CASCADE',
+    },
+    userId: {
+      type: DataTypes.INTEGER.UNSIGNED,
+      primaryKey: true,
+      references: { model: User, key: 'id' },
+      onDelete: 'CASCADE',
+    },
+  },
+  { tableName: 'store_operators', timestamps: false, indexes: [{ fields: ['userId', 'storeId'] }] },
+);
+StoreOperator.belongsTo(User, { as: 'operator', foreignKey: 'userId', onDelete: 'CASCADE' });
+
 export const RiskAddress = db.define(
   'RiskAddress',
   {
@@ -456,6 +503,12 @@ ChannelChangeRecord.belongsTo(ChannelChangeTicket, {
   foreignKey: 'ticketId',
   onDelete: 'RESTRICT',
 });
+// 列表查询用消息 ID 限定到唯一的最新回复，复用已有 ticketId 外键。
+PurchaseAfterSale.hasOne(PurchaseAfterSaleRecord, {
+  as: 'latestReply',
+  foreignKey: 'ticketId',
+  constraints: false,
+});
 PurchaseAfterSaleRecord.belongsTo(PurchaseAfterSale, {
   foreignKey: 'ticketId',
   onDelete: 'RESTRICT',
@@ -503,7 +556,14 @@ export const itemInclude = [
   {
     model: Store,
     as: 'store',
-    attributes: ['id', 'systemStoreName', 'ownerId', 'isThirdParty', 'commissionRate'],
+    attributes: [
+      'id',
+      'systemStoreName',
+      'ownerId',
+      'isThirdParty',
+      'commissionRate',
+      'marketplace',
+    ],
     required: false,
     include: [storeOwnerInclude],
   },
@@ -527,6 +587,8 @@ export function serializeItem(instance) {
     assignee: value.purchase?.assignee || null,
     storeOwner: value.store?.owner || null,
     storeIsThirdParty: Boolean(value.store?.isThirdParty),
+    marketplace: value.walmart?.marketplace || value.store?.marketplace || 'US',
+    settlementFx: value.purchase?.settlementFx || null,
     // 仅供未结算详情展示当前配置，不能覆盖结算快照或参与利润/导出。
     storeCommissionRate: value.store?.commissionRate ?? null,
     purchaseAfterSale: value.purchaseAfterSale || null,
@@ -555,6 +617,13 @@ export function serializeItem(instance) {
   // 工单存在即为采购售后，完毕后仍为“是”；不回写或迁移旧人工标记。
   result.afterSales = value.purchaseAfterSale ? '是' : '否';
   Object.assign(result, itemProfit(value));
+  if (result.currency === 'CAD') {
+    Object.assign(
+      result,
+      derivePurchaseFields({ ...result, settlementFx: value.purchase?.settlementFx }),
+    );
+    result.priceFactorLevel = priceFactorLevel(result.priceFactor);
+  }
   result.sku = result.walmartSku;
   return result;
 }

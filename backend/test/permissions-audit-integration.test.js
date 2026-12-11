@@ -1321,3 +1321,91 @@ test('运营导入跳过采购状态并提示，其他字段继续更新，旧�
     assert.equal((await read()).purchaseStatus, '采购失败');
   }
 });
+
+test('总账号和主管可增减同店运营，原负责人和其他运营独立保留，撤权对当前会话生效', async () => {
+  const password = 'Store-operators-123';
+  const supervisor = await User.create({
+    username: 'store-lead',
+    role: 'supervisor',
+    displayName: '主管',
+    passwordHash: await hashPassword(password),
+  });
+  const login = await request('lead', '/auth/login', 'POST', {
+    username: supervisor.username,
+    password,
+  });
+  sessions.lead = {
+    Cookie: login.headers.get('set-cookie').split(';')[0],
+    'X-CSRF-Token': login.data.csrfToken,
+  };
+  const store = await Store.create({
+    walmartStoreName: '授权店',
+    systemStoreName: '授权店',
+    ownerId: users.operations.id,
+  });
+  const order = await Order.create({ orderNumber: 'SHARED-ORDER' });
+  const item = await OrderItem.create({
+    orderId: order.id,
+    shopName: store.systemStoreName,
+    walmartSku: 'shared',
+    purchaseChannelKey: '',
+    orderAmount: '123.45',
+  });
+  await Purchase.create({ itemId: item.id, trackingNumber: 'SHARED-TRACK' });
+  const path = '/stores/' + store.id + '/operators';
+  const save = (role, previousIds, operatorIds) =>
+    request(role, path, 'PUT', { previousIds, operatorIds });
+  const id = users.empty.id;
+  const itemUrl = '/orders/' + item.id;
+  const inList = async () => (await request('empty', '/orders?q=SHARED-ORDER')).data.total;
+  const write = (version) =>
+    request('empty', itemUrl, 'PUT', {
+      version,
+      fields: { operationsNote: '运营备注' },
+      baseFields: { operationsNote: null },
+    });
+  assert.equal((await request('empty', itemUrl)).status, 403);
+  assert.equal((await save('operations', [], [id])).status, 403);
+  assert.equal((await save('lead', [], [users.admin.id])).status, 400);
+  assert.equal((await save('lead', [], [id])).status, 200);
+  assert.equal((await save('admin', [], [])).status, 409);
+  assert.equal(await inList(), 1);
+  const detail = await request('empty', itemUrl);
+  assert.equal(Number(detail.data.orderAmount), 123.45);
+  assert.equal((await write(detail.data.version)).status, 200);
+  assert((await request('empty', '/dashboard')).data.shops.includes(store.systemStoreName));
+  for (const route of ['/purchase-after-sales/options', '/channel-change-tickets/options'])
+    assert((await request('empty', route)).data.stores.some((s) => s.id === store.id));
+  assert.equal((await request('empty', '/orders/tracking-items?q=SHARED-TRACK')).data.total, 1);
+  assert(
+    (await request('empty', '/home?scope=summary')).data.storeOptions.some(
+      (s) => s.id === store.id,
+    ),
+  );
+  const exportShared = () =>
+    request('empty', '/orders/export-purchases', 'POST', { filters: { q: 'SHARED-ORDER' } }, true);
+  const exported = await exportShared();
+  assert.equal(exported.status, 200);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(exported.data);
+  assert.equal(book.worksheets[0].getCell('A2').value, store.systemStoreName);
+  const coOperator = await User.create({
+    username: 'store-co',
+    role: 'operations',
+    displayName: '其他运营',
+    passwordHash: supervisor.passwordHash,
+  });
+  assert.equal((await save('admin', [id], [id, coOperator.id])).status, 200);
+  assert.equal((await save('lead', [id, coOperator.id], [coOperator.id])).status, 200);
+  assert.equal(await inList(), 0);
+  assert.equal((await request('empty', itemUrl)).status, 403);
+  assert.equal((await write(detail.data.version + 1)).status, 403);
+  assert.equal((await request('empty', '/orders/tracking-items?q=SHARED-TRACK')).data.total, 0);
+  const afterRemoval = await exportShared();
+  assert.equal(afterRemoval.status, 400);
+  assert.match(afterRemoval.data.message, /没有可导出的订单/);
+  assert.deepEqual((await request('lead', path)).data.operatorIds, [coOperator.id]);
+  assert.equal((await save('admin', [coOperator.id], [])).status, 200);
+  assert.equal((await request('operations', itemUrl)).status, 200);
+  assert.equal((await store.reload()).ownerId, users.operations.id);
+});

@@ -5,6 +5,10 @@ export const DERIVED_PURCHASE_FIELDS = new Set([
   'priceFactor',
   'purchaseDiscount',
   'purchaseCost',
+  'settlementOrderAmount',
+  'settlementExchangeRate',
+  'settlementRateDate',
+  'settlementRateSource',
   'commissionRate',
   'commissionAmount',
   'orderProfit',
@@ -58,12 +62,38 @@ const ZERO_POINT_EIGHT_FIVE = parseDecimal('0.85');
  * 根据订单金额、税费和采购商品链接金额计算系统派生采购字段。
  * 计算全程使用 BigInt，避免浮点数在金额和系数上的舍入误差。
  */
-export function derivePurchaseFields({ orderAmount, tax, purchaseLinkAmount }) {
-  const order = parseDecimal(orderAmount);
+export function derivePurchaseFields({
+  orderAmount,
+  tax,
+  purchaseLinkAmount,
+  currency = 'USD',
+  settlementFx,
+}) {
+  let order = parseDecimal(orderAmount);
+  if (currency !== 'USD') {
+    const rate =
+      settlementFx?.base === 'CAD' && settlementFx?.quote === 'USD' && currency === 'CAD'
+        ? parseDecimal(settlementFx.rate)
+        : null;
+    order = order && rate && rate.integer > 0n ? multiply(order, rate) : null;
+  }
   const link = parseDecimal(purchaseLinkAmount);
-  const taxValue =
+  let taxValue =
     tax === null || tax === undefined || tax === '' ? { integer: 0n, scale: 0 } : parseDecimal(tax);
-  if (!order || !link || !taxValue) return { purchaseLimit: null, priceFactor: null };
+  if (currency !== 'USD' && taxValue) {
+    const rate =
+      settlementFx?.base === 'CAD' && settlementFx?.quote === 'USD'
+        ? parseDecimal(settlementFx.rate)
+        : null;
+    taxValue = rate && rate.integer > 0n ? multiply(taxValue, rate) : null;
+  }
+  if (!order || !link || !taxValue)
+    return {
+      purchaseLimit: link
+        ? roundedRatio(multiply(link, ONE_POINT_ONE), { integer: 1n, scale: 0 }, 2)
+        : null,
+      priceFactor: null,
+    };
   const denominator = add(link, taxValue);
   if (denominator.integer <= 0n) return { purchaseLimit: null, priceFactor: null };
   return {

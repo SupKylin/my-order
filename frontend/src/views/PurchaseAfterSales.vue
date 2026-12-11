@@ -1,4 +1,7 @@
 <script setup>
+import { useUnreadNavigation } from '../composables/useUnreadNavigation';
+import ViewTicketButton from '../components/orders/ViewTicketButton.vue';
+import { useTicketUnread } from '../stores/ticket-unread';
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
@@ -15,6 +18,8 @@ import LossMarkDialog from '../components/orders/LossMarkDialog.vue';
 import { canEditOrder } from '../utils/orderWritePolicy';
 
 const waitingNow = ref(Date.now());
+const unread = useTicketUnread();
+const openNext = useUnreadNavigation();
 const route = useRoute(),
   router = useRouter(),
   auth = useAuth(),
@@ -23,8 +28,11 @@ const draft = reactive({
   q: '',
   orderNumbers: '',
   status: '',
+  saleStage: '',
   supplierFeedback: '',
   purchaseReplied: '',
+  replyDepartment: '',
+  replyActorId: null,
   shopNames: [],
   dates: [],
   ownerId: null,
@@ -32,6 +40,7 @@ const draft = reactive({
   purchaseStatus: [],
 });
 const stores = ref([]),
+  replyActors = ref([]),
   optionsLoading = ref(false),
   openCount = ref(null),
   unfeedbackCount = ref(null);
@@ -39,6 +48,7 @@ const rows = ref([]),
   total = ref(0),
   page = ref(1),
   pageSize = ref(20),
+  createdAtOrder = ref('desc'),
   loading = ref(false);
 const drawer = ref(null);
 const table = ref(null),
@@ -99,6 +109,7 @@ async function loadList() {
       ...applied,
       page: page.value,
       pageSize: pageSize.value,
+      createdAtOrder: createdAtOrder.value,
     });
     if (version === listVersion) {
       const selectedBefore = [...selected.value];
@@ -157,8 +168,11 @@ function search() {
     q: draft.q.trim(),
     orderNumbers: draft.orderNumbers,
     status: draft.status,
+    saleStage: draft.saleStage,
     supplierFeedback: draft.supplierFeedback,
     purchaseReplied: draft.purchaseReplied,
+    replyDepartment: draft.replyDepartment,
+    replyActorId: draft.replyActorId,
     shopNames: [...draft.shopNames],
     purchaseChannel: [...draft.purchaseChannel],
     purchaseStatus: [...draft.purchaseStatus],
@@ -174,8 +188,11 @@ function reset() {
     q: '',
     orderNumbers: '',
     status: '',
+    saleStage: '',
     supplierFeedback: '',
     purchaseReplied: '',
+    replyDepartment: '',
+    replyActorId: null,
     shopNames: [],
     dates: [],
     ownerId: null,
@@ -184,11 +201,13 @@ function reset() {
   });
   search();
 }
-function resize() {
+function reloadFirstPage() {
   page.value = 1;
   loadList();
 }
 function open(row) {
+  if (unread.count('purchase-after-sales', row.id))
+    return openNext('/purchase-after-sales', row.id);
   router.push({ path: '/purchase-after-sales', query: { ticket: row.id } });
 }
 function close() {
@@ -197,7 +216,9 @@ function close() {
 async function loadOptions() {
   optionsLoading.value = true;
   try {
-    stores.value = (await afterSalesApi.options()).stores;
+    const options = await afterSalesApi.options();
+    stores.value = options.stores;
+    replyActors.value = options.replyActors;
     await meta.load(true);
   } catch {
     /* 保留已有选项，错误由统一拦截器提示。 */
@@ -205,10 +226,13 @@ async function loadOptions() {
     optionsLoading.value = false;
   }
 }
-function refresh() {
-  clearSelection();
+function reloadTicketsAndOptions() {
   loadList();
   loadOptions();
+}
+function refresh() {
+  clearSelection();
+  reloadTicketsAndOptions();
 }
 onMounted(refresh);
 onBeforeUnmount(() => {
@@ -225,7 +249,7 @@ onBeforeUnmount(() => {
           type="warning"
           size="small"
           class="open-count"
-          title="按已查询的店铺、创建日期、所属账号、关键词、采购渠道、采购状态、反馈和采购回复筛选统计全部处理中工单，不受售后状态筛选和分页影响"
+          title="按已查询的店铺、创建日期、所属账号、关键词、采购渠道、采购状态、销售阶段、最新回复人、最新回复部门、反馈和采购回复筛选统计全部处理中工单，不受售后状态筛选和分页影响"
           >处理中 {{ openCount ?? '—' }} 条</el-tag
         >
         <el-tag
@@ -237,6 +261,15 @@ onBeforeUnmount(() => {
         >
       </h2>
       <div class="after-sale-toolbar">
+        <el-select
+          v-model="createdAtOrder"
+          aria-label="工单创建时间排序"
+          style="width: 185px"
+          @change="reloadFirstPage"
+        >
+          <el-option label="创建时间：最新在前" value="desc" />
+          <el-option label="创建时间：最早在前" value="asc" />
+        </el-select>
         <span v-if="selected.length">已选 {{ selected.length }} 条</span>
         <el-button
           type="danger"
@@ -327,6 +360,20 @@ onBeforeUnmount(() => {
         range-separator="至"
         class="created-date-filter"
       />
+      <el-select
+        v-model="draft.saleStage"
+        clearable
+        placeholder="全部销售阶段"
+        aria-label="销售阶段筛选"
+      >
+        <el-option
+          v-for="stage in ['售前', '售中', '售后']"
+          :key="stage"
+          :label="stage"
+          :value="stage"
+        />
+        <el-option label="未设置" value="unset" />
+      </el-select>
       <el-select v-model="draft.status" clearable placeholder="全部售后状态"
         ><el-option label="处理中" value="open" /><el-option label="售后完毕" value="completed"
       /></el-select>
@@ -349,6 +396,32 @@ onBeforeUnmount(() => {
         <el-option label="全部" value="" />
         <el-option label="是" value="yes" />
         <el-option label="否" value="no" />
+      </el-select>
+      <el-select
+        v-model="draft.replyDepartment"
+        clearable
+        placeholder="最新回复部门"
+        aria-label="最新回复部门"
+      >
+        <el-option label="采购部" value="purchasing" />
+        <el-option label="运营部" value="operations" />
+      </el-select>
+      <el-select
+        v-model="draft.replyActorId"
+        clearable
+        filterable
+        placeholder="最新回复人"
+        aria-label="最新回复人"
+        :loading="optionsLoading"
+      >
+        <el-option
+          v-for="actor in replyActors"
+          :key="actor.id"
+          :value="actor.id"
+          :label="actor.name"
+        >
+          {{ actor.name }} <small>（ID {{ actor.id }}）</small>
+        </el-option>
       </el-select>
       <el-button type="primary" plain :loading="loading" @click="search">查询</el-button
       ><el-button :disabled="loading" @click="reset">重置</el-button>
@@ -394,6 +467,9 @@ onBeforeUnmount(() => {
           <template #default="{ row }">{{
             row.item.purchaseChannel?.join(' / ') || '未分配'
           }}</template>
+        </el-table-column>
+        <el-table-column label="售前/售中/售后" width="140">
+          <template #default="{ row }">{{ row.saleStage || '未设置' }}</template>
         </el-table-column>
         <el-table-column label="采购状态" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">{{ row.item.purchaseStatus?.trim() || '未填写' }}</template>
@@ -452,7 +528,21 @@ onBeforeUnmount(() => {
         <el-table-column label="操作" fixed="right" :min-width="canFeedback ? 230 : 190">
           <template #default="{ row }">
             <div class="after-sale-row-actions">
-              <el-button link type="primary" @click="open(row)">查看工单</el-button>
+              <div class="ticket-link">
+                <ViewTicketButton
+                  :unread-count="unread.count('purchase-after-sales', row.id)"
+                  @click="open(row)"
+                />
+                <div class="reply-info">
+                  <template v-if="row.latestReply">
+                    <span>最新回复：{{ row.latestReply.actorName }}</span>
+                    <time :datetime="row.latestReply.createdAt" title="北京时间">{{
+                      fmtDate(row.latestReply.createdAt, true)
+                    }}</time>
+                  </template>
+                  <span v-else>暂无回复</span>
+                </div>
+              </div>
               <el-button
                 v-if="selectable(row)"
                 link
@@ -497,7 +587,7 @@ onBeforeUnmount(() => {
         :disabled="loading"
         layout="total, sizes, prev, pager, next"
         @current-change="loadList"
-        @size-change="resize"
+        @size-change="reloadFirstPage"
       />
     </div>
   </section>
@@ -519,8 +609,9 @@ onBeforeUnmount(() => {
   <AfterSaleDrawer
     ref="drawer"
     :ticket-id="route.query.ticket"
+    :message-id="route.query.message"
     @close="close"
-    @changed="loadList"
+    @changed="reloadTicketsAndOptions"
   />
   <LossMarkDialog
     v-if="lossItems"
@@ -603,6 +694,21 @@ h2 {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
+}
+.ticket-link {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+.reply-info {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--el-text-color-secondary);
+  overflow-wrap: anywhere;
+}
+.reply-info time {
+  display: block;
 }
 .after-sale-row-actions .el-button + .el-button {
   margin-left: 0;

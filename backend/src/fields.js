@@ -1,3 +1,4 @@
+export const AFTER_SALE_STAGES = ['售前', '售中', '售后'];
 export const ORDER_STATUSES = [
   '采购成功真实单号发货',
   '采购成功虚拟单号发货',
@@ -48,8 +49,19 @@ export const fields = [
   f('platformOrderStatus', '平台订单状态', 'order'),
   f('fulfillmentParty', '履约方', 'order'),
   f('operationsNote', '运营备注', 'order', 'textarea'),
-  f('tax', '税费', 'order', 'money'),
-  f('orderAmount', '订单金额', 'order', 'money'),
+  f('tax', '税费（原币）', 'order', 'money'),
+  f('currency', '订单币种', 'order', 'text', { readOnly: true, importDisabled: true }),
+  f('orderAmount', '订单金额（原币）', 'order', 'money'),
+  f('settlementOrderAmount', '结算订单金额（USD）', 'order', 'money', {
+    readOnly: true,
+    computed: true,
+  }),
+  f('settlementExchangeRate', '结算汇率（CAD→USD）', 'order', 'text', {
+    readOnly: true,
+    computed: true,
+  }),
+  f('settlementRateDate', '结算汇率日期', 'order', 'date', { readOnly: true, computed: true }),
+  f('settlementRateSource', '结算汇率来源', 'order', 'text', { readOnly: true, computed: true }),
   f('walmartRefundAmount', 'Walmart退款金额', 'order', 'money', {
     readOnly: true,
     computed: true,
@@ -63,8 +75,8 @@ export const fields = [
     importDisabled: true,
   }),
   f('commissionRate', '结算佣金率（%）', 'order', 'decimal', { readOnly: true, computed: true }),
-  f('commissionAmount', '佣金金额', 'order', 'money', { readOnly: true, computed: true }),
-  f('orderProfit', '订单利润', 'order', 'money', { readOnly: true, computed: true }),
+  f('commissionAmount', '佣金金额（USD）', 'order', 'money', { readOnly: true, computed: true }),
+  f('orderProfit', '订单利润（USD）', 'order', 'money', { readOnly: true, computed: true }),
   f('productName', '商品名称', 'product'),
   f('productSpecification', '商品规格', 'product', 'textarea'),
   f('walmartSku', 'WalmartSku', 'product'),

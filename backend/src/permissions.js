@@ -1,4 +1,5 @@
-import { Store, Purchase, DictionaryOption, User } from './models.js';
+import { Op, literal } from 'sequelize';
+import { db, StoreOperator, Store, Purchase, DictionaryOption, User } from './models.js';
 import { assert } from './errors.js';
 
 const common = [
@@ -54,13 +55,27 @@ export function managementPermission(resource, kind) {
 }
 
 /** 数据权限作为额外 AND 条件，绝不允许客户端筛选覆盖它。 */
-export function orderScope(user) {
-  return user?.role === 'operations' ? { '$store.ownerId$': user.id } : {};
+export function storeScope(user, association = '') {
+  if (user?.role !== 'operations') return {};
+  const field = (name) => (association ? '$' + association + '.' + name + '$' : name);
+  return {
+    [Op.or]: [
+      { [field('ownerId')]: user.id },
+      {
+        [field('id')]: {
+          [Op.in]: literal(
+            '(SELECT storeId FROM store_operators WHERE userId = ' + db.escape(user.id) + ')',
+          ),
+        },
+      },
+    ],
+  };
 }
+export const orderScope = (user) => storeScope(user, 'store');
 export async function allowedStoreNames(user, transaction) {
   if (user?.role !== 'operations') return null;
   const stores = await Store.findAll({
-    where: { ownerId: user.id },
+    where: storeScope(user),
     attributes: ['systemStoreName'],
     order: [['id', 'ASC']],
     transaction,
@@ -95,12 +110,20 @@ export async function assertItemAccess(item, user, transaction) {
   }
   if (user?.role !== 'operations') return;
   const store = await Store.findOne({
-    where: { systemStoreName: item.shopName, ownerId: user.id },
-    attributes: ['id'],
+    where: { systemStoreName: item.shopName },
+    attributes: ['id', 'ownerId'],
     transaction,
     ...(transaction ? { lock: transaction.LOCK.SHARE } : {}),
   });
-  assert(store, '无权操作该店铺订单', 403);
+  if (store?.ownerId === user.id) return;
+  const grant =
+    store &&
+    (await StoreOperator.findOne({
+      where: { storeId: store.id, userId: user.id },
+      transaction,
+      ...(transaction ? { lock: transaction.LOCK.SHARE } : {}),
+    }));
+  assert(grant, '无权操作该店铺订单', 403);
 }
 
 /** 白名单覆盖旧接口及通用维护接口；下拉数据另走不包含账号/店铺密钥的只读接口。 */
@@ -132,6 +155,7 @@ export function authorizeApi(req, res, next) {
   else if (['orders', 'assignments'].includes(parts[0])) permission = 'orders';
   else if (parts[0] === 'uploads') permission = 'imports';
   else permission = parts[0];
+  if (path === '/ticket-unread-events' && req.method === 'GET') permission = 'purchase-after-sales';
   if (permission === 'audit-logs') assert(req.method === 'GET', '操作日志仅允许查看', 403);
   requirePermission(req.user, permission);
   next();

@@ -1,8 +1,9 @@
 <script setup>
+import StoreOperatorsDialog from '../components/stores/StoreOperatorsDialog.vue';
 import ManagementList from '../components/ManagementList.vue';
 import { defineAsyncComponent, reactive, ref } from 'vue';
 import { Plus } from '@element-plus/icons-vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { storeApi } from '../api/stores';
 import { api } from '../api/http';
 import { fmtDate } from '../utils/format';
@@ -12,12 +13,14 @@ const WalmartSyncDialog = defineAsyncComponent(
   () => import('../components/stores/WalmartSyncDialog.vue'),
 );
 const syncingStore = ref(null);
+const operatorsStore = ref(null);
 const saving = ref(false);
 const opening = ref(false);
 const dialog = ref(false);
 const editing = ref(null);
 const users = ref([]);
 const form = reactive({
+  marketplace: 'US',
   walmartStoreName: '',
   systemStoreName: '',
   ownerId: null,
@@ -41,6 +44,7 @@ async function edit(row = null) {
       form,
       row
         ? {
+            marketplace: row.marketplace || 'US',
             walmartStoreName: row.walmartStoreName,
             systemStoreName: row.systemStoreName,
             ownerId: row.ownerId ?? null,
@@ -50,6 +54,7 @@ async function edit(row = null) {
             clientSecret: row.clientSecret,
           }
         : {
+            marketplace: 'US',
             walmartStoreName: '',
             systemStoreName: '',
             ownerId: null,
@@ -88,6 +93,21 @@ async function save() {
     saving.value = false;
   }
 }
+
+async function unbind(row) {
+  try {
+    await ElMessageBox.confirm(
+      `解绑后会关闭“${row.systemStoreName}”的自动同步并清除 API 凭据，已有订单、同步记录和站点设置会保留。要重新绑定其他站点，请新增独立店铺并使用不同的系统店铺名。`,
+      '解绑 Walmart API',
+      { type: 'warning', confirmButtonText: '确认解绑', cancelButtonText: '取消' },
+    );
+  } catch {
+    return;
+  }
+  await storeApi.unbind(row.id, row.version);
+  ElMessage.success('API 已解绑，历史订单和同步记录已保留');
+  await load();
+}
 </script>
 
 <template>
@@ -104,6 +124,11 @@ async function save() {
       ></template
     >
 
+    <el-table-column label="站点 / 币种" min-width="160">
+      <template #default="{ row }">{{
+        row.marketplace === 'CA' ? '加拿大站 · CAD' : '美国站 · USD'
+      }}</template>
+    </el-table-column>
     <el-table-column label="Walmart 店铺名" prop="walmartStoreName" min-width="220">
       <template #default="{ row }"
         >{{ row.walmartStoreName }}
@@ -118,6 +143,11 @@ async function save() {
     </el-table-column>
     <el-table-column label="店铺所属账号" min-width="160">
       <template #default="{ row }">{{ row.owner?.displayName || '未绑定' }}</template>
+    </el-table-column>
+    <el-table-column label="附加运营" min-width="180" show-overflow-tooltip>
+      <template #default="{ row }">{{
+        row.operators?.map((user) => user.displayName).join('、') || '—'
+      }}</template>
     </el-table-column>
     <el-table-column label="佣金（%）" min-width="135">
       <template #default="{ row }">{{
@@ -141,13 +171,30 @@ async function save() {
     <el-table-column label="更新时间" min-width="180">
       <template #default="{ row }">{{ fmtDate(row.updatedAt, true) }}</template>
     </el-table-column>
-    <el-table-column label="操作" width="180" fixed="right">
+    <el-table-column label="操作" width="290" fixed="right">
       <template #default="{ row }">
         <el-button link type="primary" :loading="opening" @click="edit(row)">编辑</el-button>
+        <el-button link type="primary" @click="operatorsStore = row">分配运营</el-button>
         <el-button link type="primary" @click="syncingStore = row">订单同步</el-button>
+        <el-button
+          v-if="row.clientId || row.clientSecret"
+          link
+          type="danger"
+          @click="unbind(row)"
+          >解绑 API</el-button
+        >
       </template>
     </el-table-column>
   </ManagementList>
+  <StoreOperatorsDialog
+    v-if="operatorsStore"
+    :store="operatorsStore"
+    @close="operatorsStore = null"
+    @saved="
+      operatorsStore = null;
+      load();
+    "
+  />
   <WalmartSyncDialog
     v-if="syncingStore"
     :store="syncingStore"
@@ -166,6 +213,24 @@ async function save() {
     :show-close="!saving"
   >
     <el-form :disabled="saving" label-position="top">
+      <el-form-item label="Walmart 站点" required>
+        <el-select
+          v-model="form.marketplace"
+          :disabled="Boolean(editing)"
+          aria-label="Walmart 站点"
+        >
+          <el-option label="美国站（USD）" value="US" />
+          <el-option label="加拿大站（CAD）" value="CA" />
+        </el-select>
+        <div class="muted" style="margin-top: 8px; width: 100%">
+          {{
+            form.marketplace === 'CA'
+              ? '订单保留 CAD 原币；结算自动获取 CAD→USD 汇率并固定保存。'
+              : '订单及结算使用 USD。'
+          }}
+          已保存店铺的站点不可更改。
+        </div>
+      </el-form-item>
       <el-form-item label="Walmart 店铺名" required>
         <el-input v-model="form.walmartStoreName" maxlength="191" />
       </el-form-item>

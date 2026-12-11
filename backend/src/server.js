@@ -1,3 +1,4 @@
+import { closeTicketUnreadStreams } from './services/ticket-unread-events.js';
 import { startTrackingScanner, startTrackingRegistration } from './services/seventeen-track.js';
 import { config } from './config.js';
 import { db, Session } from './models.js';
@@ -37,7 +38,8 @@ try {
   const stopHome = startExternalTask(startHomeScheduler);
   const stopNotifications = startExternalTask(startAfterSaleNotifications);
   const stopPurchaseStatistics = startPurchaseStatisticsScheduler();
-  const stop = () =>
+  const stop = () => {
+    closeTicketUnreadStreams();
     server.close(async () => {
       clearInterval(cleanup);
       await Promise.all([stopTracking(), stopRegistration()]);
@@ -50,6 +52,7 @@ try {
       await db.close();
       process.exit(0);
     });
+  };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 } catch (e) {

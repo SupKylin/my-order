@@ -2,6 +2,7 @@
 const orderKeys = [
   'shopName',
   'orderNumber',
+  'currency',
   'logisticsStatus',
   'quantity',
   'orderDate',
@@ -14,6 +15,8 @@ const orderKeys = [
   'returnStatuses',
   'fulfillmentParty',
   'orderAmount',
+  'settlementOrderAmount',
+  'settlementExchangeRate',
   'walmartRefundAmount',
   'commissionRate',
   'commissionAmount',

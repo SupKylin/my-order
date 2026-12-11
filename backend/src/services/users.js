@@ -1,4 +1,4 @@
-import { db, User, AuditLog, DictionaryOption } from '../models.js';
+import { db, User, StoreOperator, AuditLog, DictionaryOption } from '../models.js';
 import { ROLES } from '../fields.js';
 import { hashPassword, publicUser } from '../auth.js';
 import { assert } from '../errors.js';
@@ -96,6 +96,8 @@ export async function updateUser(id, input, actor) {
     await validateChannel(patch, user, transaction);
     if (input.password) patch.passwordHash = await hashPassword(input.password);
     if (input.password || patch.active === false) patch.sessionVersion = user.sessionVersion + 1;
+    if (user.role === 'operations' && patch.role && patch.role !== 'operations')
+      await StoreOperator.destroy({ where: { userId: user.id }, transaction });
     await user.update(patch, { transaction });
     await AuditLog.create(
       {

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, defineAsyncComponent, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   Box,
@@ -16,6 +16,8 @@ import {
   Fold,
   Van,
 } from '@element-plus/icons-vue';
+import { useUnreadNavigation } from './composables/useUnreadNavigation';
+import { useTicketUnread } from './stores/ticket-unread';
 import { useAuth } from './stores/auth';
 import { useMeta } from './stores/meta';
 import { ElMessageBox } from 'element-plus';
@@ -31,6 +33,41 @@ const auth = useAuth(),
   meta = useMeta(),
   route = useRoute(),
   router = useRouter();
+const unread = useTicketUnread();
+const openNext = useUnreadNavigation();
+function onMenuClick(event, path) {
+  // 跨页面点击交给 RouterLink，只在当前工单页再次点击时定位未读消息。
+  if (
+    route.path !== path ||
+    !unread.total(path) ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return;
+  event.preventDefault();
+  void openNext(path);
+}
+let unreadTimer;
+watch(
+  () => [auth.user?.id, auth.user?.role],
+  () => {
+    unread.reset();
+    unread.connect();
+  },
+  { immediate: true },
+);
+onMounted(() => {
+  unreadTimer = window.setInterval(unread.connect, 30000);
+  document.addEventListener('visibilitychange', unread.connect);
+});
+onBeforeUnmount(() => {
+  unread.closeStream();
+  window.clearInterval(unreadTimer);
+  document.removeEventListener('visibilitychange', unread.connect);
+});
 const menus = [
   { path: '/home', label: '首页', icon: House },
   { path: '/store-summary', label: '店铺汇总', icon: House },
@@ -112,7 +149,12 @@ async function signOut() {
     <router-view v-if="route.meta.public" />
     <div v-else class="app-shell">
       <div class="sidebar-container" :class="{ 'is-open': sidebarOpen }">
-        <aside id="sidebar-navigation" class="sidebar" :inert="!sidebarOpen" :aria-hidden="!sidebarOpen">
+        <aside
+          id="sidebar-navigation"
+          class="sidebar"
+          :inert="!sidebarOpen"
+          :aria-hidden="!sidebarOpen"
+        >
           <router-link :to="landingPath(auth.user?.role)" class="brand">
             <div class="brand-mark">
               <el-icon :size="24">
@@ -123,11 +165,21 @@ async function signOut() {
           </router-link>
           <div class="nav-caption">业务工作台</div>
           <nav>
-            <router-link v-for="item in visibleMenus" :key="item.path" :to="item.path"
-              :class="{ active: route.path === item.path }"><el-icon :size="19">
-                <component :is="item.icon" />
-              </el-icon><span>{{ item.label }}</span><span v-if="route.path === item.path"
-                class="nav-dot" /></router-link>
+            <router-link
+              v-for="item in visibleMenus"
+              :key="item.path"
+              :to="item.path"
+              @click.capture="onMenuClick($event, item.path)"
+              :class="{ active: route.path === item.path }"
+              ><el-icon :size="19"> <component :is="item.icon" /> </el-icon
+              ><span>{{ item.label }}</span
+              ><b
+                v-if="unread.total(item.path)"
+                class="ticket-unread-badge"
+                :aria-label="unread.total(item.path) + '条未读消息'"
+                >{{ unread.total(item.path) > 99 ? '99+' : unread.total(item.path) }}</b
+              ><span v-else-if="route.path === item.path" class="nav-dot"
+            /></router-link>
           </nav>
           <div class="sidebar-note">
             <span class="live-dot" />本地工作空间
@@ -136,32 +188,48 @@ async function signOut() {
           <div class="sidebar-user">
             <div class="avatar">{{ auth.user?.displayName?.slice(0, 1) }}</div>
             <div class="user-info">
-              <strong>{{ auth.user?.displayName }}</strong><small>{{ meta.roles[auth.user?.role] || '团队成员' }}</small>
+              <strong>{{ auth.user?.displayName }}</strong
+              ><small>{{ meta.roles[auth.user?.role] || '团队成员' }}</small>
             </div>
-            <el-button text circle aria-label="退出登录" :loading="signingOut" @click="signOut"><el-icon>
-                <SwitchButton />
-              </el-icon></el-button>
+            <el-button text circle aria-label="退出登录" :loading="signingOut" @click="signOut"
+              ><el-icon> <SwitchButton /> </el-icon
+            ></el-button>
           </div>
         </aside>
       </div>
-      <div class="workspace" :class="{
-        'workspace-orders': route.path === '/orders',
-        'workspace-management': managementPage,
-        'workspace-sidebar-open': sidebarOpen,
-      }">
+      <div
+        class="workspace"
+        :class="{
+          'workspace-orders': route.path === '/orders',
+          'workspace-management': managementPage,
+          'workspace-sidebar-open': sidebarOpen,
+        }"
+      >
         <header class="topbar">
           <div class="topbar-left">
-            <el-button class="sidebar-toggle" text circle :icon="sidebarOpen ? Fold : Expand"
-              :aria-label="sidebarOpen ? '收起导航' : '展开导航'" :aria-expanded="sidebarOpen"
-              aria-controls="sidebar-navigation" @click="sidebarOpen = !sidebarOpen" />
-            <span class="breadcrumb">工作空间 <el-icon>
+            <el-button
+              class="sidebar-toggle"
+              text
+              circle
+              :icon="sidebarOpen ? Fold : Expand"
+              :aria-label="sidebarOpen ? '收起导航' : '展开导航'"
+              :aria-expanded="sidebarOpen"
+              aria-controls="sidebar-navigation"
+              @click="sidebarOpen = !sidebarOpen"
+            />
+            <span class="breadcrumb"
+              >工作空间
+              <el-icon>
                 <ArrowRight />
               </el-icon>
-              <strong>{{ route.meta.title }}</strong></span>
+              <strong>{{ route.meta.title }}</strong></span
+            >
           </div>
           <div id="orders-topbar-warnings" v-show="route.path === '/orders'"></div>
           <div class="topbar-right">
-            <el-tag v-if="meta.environment === 'staging'" type="warning" effect="dark">测试环境 · 独立数据副本</el-tag>
+            <el-tag v-if="meta.environment === 'staging'" type="warning" effect="dark"
+              >测试环境 · 独立数据副本</el-tag
+            >
             <BusinessClocks />
             <el-button text :icon="Key" @click="showPassword = true">修改密码</el-button>
           </div>

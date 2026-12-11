@@ -1,3 +1,4 @@
+import { withUnreadStream } from './helpers/ticket-unread-stream.js';
 import { test as baseTest, before, after } from 'node:test';
 
 import assert from 'node:assert/strict';
@@ -90,6 +91,7 @@ before(async () => {
   created = true;
   await db.sync();
   for (const key of [
+    'saleStage',
     'supplierFeedbackAt',
     'supplierFeedbackBy',
     'supplierFeedbackName',
@@ -1320,6 +1322,7 @@ test('批量订单号精确匹配、去重，分页计数及权限交集一致',
       createdBy: users.operator.id,
       creatorName: 'operator',
       lastActivityAt: new Date(),
+      createdAt: new Date(index === 21 ? '2026-01-01T00:00:00Z' : '2026-01-02T00:00:00Z'),
       status: index === 0 ? 'completed' : 'open',
     });
   }
@@ -1346,7 +1349,29 @@ test('批量订单号精确匹配、去重，分页计数及权限交集一致',
   const filters = { orderNumbers: ' 000123\n000456\t000123 ' };
   const result = await list({ ...filters, page: 2 }, users.operator);
   assert.equal(result.total, 22);
-  assert.equal(result.rows.length, 2);
+  assert.deepEqual(
+    result.rows.map((row) => row.itemId),
+    [ownIds[0], ownIds[21]],
+  );
+  // 第二页最早创建的工单收到新回复后仍在原位。
+  await reply(result.rows[1].id, message('追加回复'), users.operator);
+  const asc = { ...filters, createdAtOrder: 'asc' };
+  const first = await list(asc, users.operator);
+  assert.deepEqual(
+    first.rows.map((row) => row.itemId),
+    [ownIds[21], ...ownIds.slice(0, 19)],
+  );
+  const last = await list({ ...asc, page: 2 }, users.operator);
+  assert.deepEqual(
+    last.rows.map((row) => row.itemId),
+    ownIds.slice(19, 21),
+  );
+  await rejects(() => list({ ...filters, createdAtOrder: 'invalid' }, users.operator), 400);
+  const refreshed = await list({ ...filters, page: 2 }, users.operator);
+  assert.deepEqual(
+    refreshed.rows.map((row) => row.id),
+    result.rows.map((row) => row.id),
+  );
   assert.equal(result.openCount, 21);
   assert.equal(result.unfeedbackCount, 22);
   const completed = await list({ ...filters, status: 'completed' }, users.operator);
@@ -1365,4 +1390,165 @@ test('批量订单号精确匹配、去重，分页计数及权限交集一致',
     Array.from({ length: 201 }, (_, i) => `N${i}`).join(' '),
   ])
     await assert.rejects(() => list({ orderNumbers }, users.admin), /批量订单号格式无效|200/);
+});
+
+test('销售阶段互斥切换，详情与列表一致，拒绝越权、无效值与过期修改', async () => {
+  const { item, ticket } = await refundFixture('SALE-STAGE');
+  const change = (saleStage, version, headers = sessions.operator) =>
+    fetch(base + '/purchase-after-sales/' + ticket.id + '/sale-stage', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ saleStage, version }),
+    });
+  const initial = await detail(ticket.id, {}, users.operator);
+  assert.equal(initial.saleStage, null);
+  let version = initial.version;
+  assert.equal((await change('售前', version, sessions.other)).status, 403);
+  for (const stage of ['售前', '售中', '售后', '售前']) {
+    const response = await change(stage, version);
+    assert.equal(response.status, 200);
+    version++;
+    assert.deepEqual(await response.json(), { saleStage: stage, version });
+    const current = await detail(ticket.id, {}, users.buyer);
+    assert.equal(current.saleStage, stage);
+    assert.equal(current.status, 'open');
+    assert.equal((await list({ q: 'SALE-STAGE' }, users.operator)).rows[0].saleStage, stage);
+  }
+  const retry = await change('售前', version - 1);
+  assert.deepEqual(await retry.json(), { saleStage: '售前', version });
+  assert.equal((await change('售中', version - 1)).status, 409);
+  for (const invalid of [null, '其他', ['售前', '售后']])
+    assert.equal((await change(invalid, version)).status, 400);
+  await item.update({ isManuallyClosed: true });
+  assert.equal((await change('售中', version)).status, 409);
+  await item.update({ isManuallyClosed: false, fulfillmentParty: 'WFSFulfilled' });
+  assert.equal((await change('售中', version)).status, 403);
+  assert.equal((await detail(ticket.id, {}, users.operator)).saleStage, '售前');
+});
+
+test('销售阶段筛选同步计数，最新回复使用最后一条追加消息的署名和时间', async () => {
+  const { ticket } = await refundFixture('STAGE-REPLY');
+  const query = { q: 'REFUND-STAGE-REPLY' };
+  const initial = await list({ ...query, saleStage: 'unset' }, users.operator);
+  assert.equal(initial.rows[0].latestReply, null);
+  await reply(ticket.id, message('第一次回复'), users.buyer);
+  const latest = await reply(ticket.id, message('追加回复'), users.operator);
+  const record = await Record.findByPk(latest.id);
+  await Ticket.update({ saleStage: '售中' }, { where: { id: ticket.id } });
+  const saved = await saveRefund(
+    ticket.id,
+    { purchaseRefundAmount: '0', version: (await detail(ticket.id, {}, users.buyer)).version },
+    users.buyer,
+  );
+  await status(ticket.id, { status: 'completed', version: saved.version }, users.admin);
+  const match = await list({ ...query, saleStage: '售中' }, users.operator);
+  assert.deepEqual([match.total, match.openCount, match.unfeedbackCount], [1, 0, 1]);
+  assert.equal(match.rows[0].latestReply.actorName, record.actorName);
+  assert.equal(+new Date(match.rows[0].latestReply.createdAt), +record.createdAt);
+  for (const saleStage of ['售前', '售后', 'unset']) {
+    const filtered = await list({ ...query, saleStage }, users.operator);
+    assert.deepEqual([filtered.total, filtered.openCount, filtered.unfeedbackCount], [0, 0, 0]);
+  }
+  assert.equal((await list({ ...query, saleStage: '售中' }, users.other)).total, 0);
+  await rejects(() => list({ ...query, saleStage: 'invalid' }, users.admin), 400);
+});
+
+test('按最新回复部门和账号筛选，名单优先于角色，历史署名和时间保持一致', async () => {
+  const { ticket } = await refundFixture('REPLY-ACTOR');
+  const query = { q: 'REFUND-REPLY-ACTOR' };
+  const select = (filter, viewer = users.operator) => list({ ...query, ...filter }, viewer);
+  const actor = (name, role, id) => ({ id, displayName: name, role });
+  const purchaser = actor('刘虹', 'supervisor', users.buyer.id);
+  const operator = actor('胡思琴', 'operations', users.operator.id);
+  assert.equal((await select({ replyActorId: operator.id })).total, 0);
+  for (const name of ['王雅倩', '刘虹', '刘贞']) {
+    await reply(ticket.id, message(), { ...purchaser, displayName: name });
+    const filter = { replyDepartment: 'purchasing', replyActorId: purchaser.id };
+    const result = await select(filter);
+    assert.deepEqual([result.total, result.openCount, result.unfeedbackCount], [1, 1, 1]);
+    const shown = result.rows[0].latestReply;
+    assert.equal(shown.actorName, name);
+    assert.equal(shown.actorId, purchaser.id);
+    assert.deepEqual(shown, (await select({})).rows[0].latestReply);
+    assert.equal((await select({ replyDepartment: 'operations' })).total, 0);
+    assert.equal((await select({ ...filter, replyActorId: operator.id })).total, 0);
+    assert.equal((await select(filter, users.other)).total, 0);
+    assert(
+      (await purchaseAfterSaleOptions(users.operator)).replyActors.some(
+        (x) => x.id === purchaser.id && x.name === name,
+      ),
+    );
+    assert(!(await purchaseAfterSaleOptions(users.other)).replyActors.some((x) => x.name === name));
+  }
+  for (const role of ['operations', 'supervisor']) {
+    await reply(ticket.id, message(), { ...operator, role });
+    assert.equal(
+      (await select({ replyDepartment: 'operations', replyActorId: operator.id })).total,
+      1,
+    );
+    assert.equal((await select({ replyDepartment: 'purchasing' })).total, 0);
+    assert.equal((await select({ replyActorId: purchaser.id })).total, 0);
+  }
+  await reply(ticket.id, message(), users.admin);
+  for (const replyDepartment of ['operations', 'purchasing'])
+    assert.equal((await select({ replyDepartment })).total, 0);
+  assert.equal((await select({ replyActorId: users.admin.id })).total, 1);
+  await rejects(() => select({ replyActorId: 'invalid' }), 400);
+  await rejects(() => select({ replyDepartment: 'invalid' }), 400);
+});
+
+test('未读按账号、工单和店铺隔离，读到的记录单调推进并保留后到消息', async () => {
+  const { ticket } = await refundFixture('UNREAD');
+  const route = base + '/purchase-after-sales';
+  const unread = async (name) => {
+    const res = await fetch(route + '/unread', { headers: sessions[name] });
+    assert.equal(res.status, 200);
+    return (await res.json())[ticket.id] ?? 0;
+  };
+  const read = async (name, recordId) =>
+    (
+      await fetch(route + '/' + ticket.id + '/read', {
+        method: 'PUT',
+        headers: sessions[name],
+        body: JSON.stringify({ recordId }),
+      })
+    ).status;
+  assert.equal(await unread('operator'), 0);
+  assert.equal(await unread('buyer'), 1);
+  const opening = (await detail(ticket.id, {}, users.buyer)).records[0];
+  const latest = await reply(ticket.id, message(), users.operator);
+  assert.equal(await unread('other'), 0);
+  assert.equal(await read('other', latest.id), 403);
+  assert.equal(await read('buyer', opening.id), 204);
+  assert.equal(await unread('buyer'), 1);
+  assert.equal(await unread('admin'), 2);
+  assert.equal(await read('buyer', latest.id + 1000000), 400);
+  assert.equal(await read('buyer', latest.id), 204);
+  assert.equal(await read('buyer', opening.id), 204);
+  assert.equal(await unread('buyer'), 0);
+  await reply(ticket.id, message(), users.buyer);
+  assert.equal(await unread('buyer'), 0);
+  assert.equal(await unread('operator'), 1);
+});
+
+test('真实 SSE 连接收到新消息和本账号已读通知，事件到达后可读到已提交计数', async () => {
+  const { ticket } = await refundFixture('STREAM');
+  const kind = 'purchase-after-sales';
+  await withUnreadStream(base, sessions.buyer, async (nextKind) => {
+    const record = await reply(ticket.id, message(), users.operator);
+    assert.equal(await nextKind(), kind);
+    const counts = async () =>
+      (await (await fetch(base + '/' + kind + '/unread', { headers: sessions.buyer })).json())[
+        ticket.id
+      ] ?? 0;
+    assert.equal(await counts(), 2);
+    const ack = await fetch(base + '/' + kind + '/' + ticket.id + '/read', {
+      method: 'PUT',
+      headers: sessions.buyer,
+      body: JSON.stringify({ recordId: record.id }),
+    });
+    assert.equal(ack.status, 204);
+    assert.equal(await nextKind(), kind);
+    assert.equal(await counts(), 0);
+  });
 });

@@ -1,3 +1,4 @@
+import { notifyUnreadAfterCommit } from './ticket-unread-events.js';
 import { Op, fn, col, literal, where as sqlWhere } from 'sequelize';
 import { randomUUID } from 'node:crypto';
 import {
@@ -12,7 +13,7 @@ import {
   AuditLog,
 } from '../models.js';
 import { assert } from '../errors.js';
-import { requirePermission, assertItemAccess } from '../permissions.js';
+import { requirePermission, assertItemAccess, storeScope } from '../permissions.js';
 import { assertOrderEditable, isWfsOrder } from '../lib/order-write-policy.js';
 import { storedChannels } from '../lib/channels.js';
 import { channelKey } from '../lib/order-identity.js';
@@ -175,6 +176,8 @@ async function addRecord(ticket, user, data, transaction) {
     },
     { transaction },
   );
+  if (record.kind === 'message')
+    notifyUnreadAfterCommit(transaction, 'channel-change-tickets', ticket.itemId, user.id);
   return record;
 }
 function matchesMessage(record, user, data) {
@@ -266,6 +269,8 @@ export async function createChannelChange(input, user) {
     if (targetPurchase)
       targetPurchase.purchaseLimit = derivePurchaseFields({
         orderAmount: item.orderAmount,
+        currency: item.currency,
+        settlementFx: purchase?.settlementFx,
         tax: item.tax,
         purchaseLinkAmount: targetPurchase.purchaseLinkAmount,
       }).purchaseLimit;
@@ -304,7 +309,7 @@ function createdDate(value) {
 export async function channelChangeOptions(user) {
   requirePermission(user, permission);
   const stores = await Store.findAll({
-    ...(user.role === 'operations' ? { where: { ownerId: user.id } } : {}),
+    where: storeScope(user),
     attributes: ['id', 'systemStoreName', 'ownerId', 'isThirdParty'],
     include: [
       { model: User, as: 'owner', attributes: ['displayName', 'username'], required: false },
@@ -341,7 +346,7 @@ function channelChangeFilters(query, user) {
       '开始日期不能晚于结束日期',
     );
   }
-  if (user.role === 'operations') where[Op.and] = [{ '$item.store.ownerId$': user.id }];
+  if (user.role === 'operations') where[Op.and] = [storeScope(user, 'item.store')];
   if (query.status) {
     assert(['open', 'completed'].includes(query.status), '工单状态无效');
     where.status = query.status;
@@ -428,13 +433,16 @@ export async function listChannelChanges(query, user) {
   const page = positiveId(query.page || 1),
     pageSize = Number(query.pageSize || 20);
   assert(page <= 1000000 && [20, 50, 100].includes(pageSize), '分页参数无效');
+  const direction = query.createdAtOrder ?? 'desc';
+  assert(['asc', 'desc'].includes(direction), '工单创建时间排序无效');
+  const sqlDirection = direction.toUpperCase();
   const [result, openCount] = await Promise.all([
     Ticket.findAndCountAll({
       where,
       include,
       order: [
-        ['lastActivityAt', 'DESC'],
-        ['id', 'DESC'],
+        ['createdAt', sqlDirection],
+        ['id', sqlDirection],
       ],
       limit: pageSize,
       offset: (page - 1) * pageSize,
@@ -456,14 +464,35 @@ export async function getChannelChange(id, query, user) {
   });
   assert(ticket?.item, '渠道变更工单不存在', 404);
   await assertItemAccess(ticket.item, user);
-  const where = { ticketId: ticket.id };
-  if (query.before) where.id = { [Op.lt]: positiveId(query.before) };
-  const records = await Record.findAll({ where, order: [['id', 'DESC']], limit: 51 });
-  const visible = records.slice(0, 50).reverse();
+  let visible;
+  let hasMore;
+  if (query.around) {
+    const around = positiveId(query.around);
+    const older = await Record.findAll({
+      where: { ticketId: ticket.id, id: { [Op.lt]: around } },
+      order: [['id', 'DESC']],
+      limit: 25,
+    });
+    const newer = await Record.findAll({
+      where: { ticketId: ticket.id, id: { [Op.gte]: around } },
+      order: [['id', 'ASC']],
+      limit: 25,
+    });
+    visible = [...older.reverse(), ...newer];
+    hasMore =
+      older.length === 25 &&
+      (await Record.count({ where: { ticketId: ticket.id, id: { [Op.lt]: visible[0].id } } })) > 0;
+  } else {
+    const where = { ticketId: ticket.id };
+    if (query.before) where.id = { [Op.lt]: positiveId(query.before) };
+    const records = await Record.findAll({ where, order: [['id', 'DESC']], limit: 51 });
+    visible = records.slice(0, 50).reverse();
+    hasMore = records.length > 50;
+  }
   return {
     ...summary(ticket),
     records: visible,
-    hasMore: records.length > 50,
+    hasMore,
     before: visible[0]?.id || null,
   };
 }
@@ -651,6 +680,8 @@ async function applyInTransaction(id, input, user, transaction, strict = false) 
       patch,
       derivePurchaseFields({
         orderAmount: item.orderAmount,
+        currency: item.currency,
+        settlementFx: purchase?.settlementFx,
         tax: item.tax,
         purchaseLinkAmount: normalized.purchaseLinkAmount,
       }),

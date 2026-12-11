@@ -1,3 +1,5 @@
+import { walmartMarket, marketCurrency } from '../../lib/walmart-market.js';
+import { storeScope } from '../../permissions.js';
 import { snapshotSource } from './snapshot-source.js';
 import { sellerRefundLookup, SELLER_REFUND_VERSION } from './seller-refund.js';
 import { Op, Transaction } from 'sequelize';
@@ -82,6 +84,7 @@ async function collectStoresStatistics(
         'walmart',
         'returnInfo',
         'orderAmount',
+        'currency',
         'fulfillmentParty',
         'orderStatus',
       ],
@@ -102,6 +105,7 @@ async function collectStoresStatistics(
             'purchaseStatus',
             'allocatable',
             'settlement',
+            'settlementFx',
             'commissionRate',
             'purchaseCost',
             'disputeSuccessAmount',
@@ -208,12 +212,13 @@ export async function updateStoreSnapshot(
 }
 
 export async function readHome(user, now = Date.now(), query = {}) {
+  const marketplace = walmartMarket({ marketplace: query.marketplace });
   const filters = homeFilters(query, now);
   return db.transaction(
     { isolationLevel: Transaction.ISOLATION_LEVELS.REPEATABLE_READ },
     async (transaction) => {
       const permittedStores = await Store.findAll({
-        where: user.role === 'operations' ? { ownerId: user.id } : {},
+        where: { [Op.and]: [storeScope(user), { marketplace }] },
         include: [storeOwnerInclude],
         order: [['systemStoreName', 'ASC']],
         transaction,
@@ -238,6 +243,8 @@ export async function readHome(user, now = Date.now(), query = {}) {
         const snapshot = row?.sourceKey === snapshotSource(store) ? row : null;
         return {
           id: store.id,
+          marketplace,
+          currency: marketCurrency(store),
           name: store.systemStoreName,
           isThirdParty: Boolean(store.isThirdParty),
           walmartName: store.walmartStoreName,
@@ -265,6 +272,8 @@ export async function readHome(user, now = Date.now(), query = {}) {
         };
       });
       return {
+        marketplace,
+        currency: marketCurrency({ marketplace }),
         today: pstDay(now),
         measuredAt,
         stores: visibleStores,

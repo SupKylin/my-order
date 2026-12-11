@@ -1,5 +1,6 @@
 import { db, Order, OrderItem, Purchase } from '../../models.js';
 import { WalmartReceipt } from './models.js';
+import { marketCurrency } from '../../lib/walmart-market.js';
 import { isWalmartFunded, orderLineAmount, orderLines } from './mapping.js';
 import { derivePurchaseFields } from '../../lib/purchase-derived.js';
 import { sameFieldValue } from '../../lib/order-concurrency.js';
@@ -45,10 +46,15 @@ export async function repairOrderIncentives(store, remote, { apply = false } = {
           continue;
         }
         if (item.isManuallyClosed) {
-          results.push({ ...identity, itemId: item.id, status: 'skipped', reason: '订单已关闭，仅同步平台状态' });
+          results.push({
+            ...identity,
+            itemId: item.id,
+            status: 'skipped',
+            reason: '订单已关闭，仅同步平台状态',
+          });
           continue;
         }
-        const amount = orderLineAmount(line);
+        const amount = orderLineAmount(line, marketCurrency(store));
         const purchase = await Purchase.findOne({
           where: { itemId: item.id },
           transaction,
@@ -56,6 +62,8 @@ export async function repairOrderIncentives(store, remote, { apply = false } = {
         });
         const { priceFactor } = derivePurchaseFields({
           orderAmount: amount,
+          currency: item.currency,
+          settlementFx: purchase?.settlementFx,
           tax: item.tax,
           purchaseLinkAmount: purchase?.purchaseLinkAmount,
         });
@@ -75,6 +83,8 @@ export async function repairOrderIncentives(store, remote, { apply = false } = {
           await item.update(
             {
               orderAmount: amount,
+              currency: item.currency,
+              settlementFx: purchase?.settlementFx,
               walmart: { ...item.walmart, incentive: line.incentive },
               ...(changed || factorChanged ? { version: item.version + 1 } : {}),
             },

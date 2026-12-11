@@ -1,4 +1,6 @@
 <script setup>
+import { useTrackingLabels } from '../stores/tracking-labels';
+import TrackingLabelSwitch from '../components/orders/TrackingLabelSwitch.vue';
 import { computed, defineAsyncComponent, ref, provide, onBeforeUnmount } from 'vue';
 import {
   Search,
@@ -31,6 +33,7 @@ import { useOrderTablePreferences } from '../composables/useOrderTablePreference
 import { orderColumns } from '../components/orders/orderColumns';
 import BusinessDatePicker from '../components/BusinessDatePicker.vue';
 import LossMarkDialog from '../components/orders/LossMarkDialog.vue';
+const display = useTrackingLabels();
 // 弹窗只在打开时挂载，因此不会提前下载编辑表单和图片上传逻辑。
 const OrderColumnSettings = defineAsyncComponent(
   () => import('../components/orders/OrderColumnSettings.vue'),
@@ -501,12 +504,12 @@ async function copyTrackingNumbers() {
     .filter((row) => selectedIds.has(row.id))
     .map((row) => String(row.trackingNumber ?? '').trim())
     .filter(Boolean);
-  if (!numbers.length) return ElMessage.warning('所选明细均未填写物流单号');
+  if (!numbers.length) return ElMessage.warning(`所选明细均未填写${display.labels.trackingNumber}`);
   try {
     await writeClipboard(numbers.join('\n'));
     const skipped = selected.value.length - numbers.length;
     ElMessage.success(
-      `已复制 ${numbers.length} 个物流单号${skipped ? `，跳过 ${skipped} 条未填写的明细` : ''}`,
+      `已复制 ${numbers.length} 个${display.labels.trackingNumber}${skipped ? `，跳过 ${skipped} 条未填写的明细` : ''}`,
     );
   } catch {
     ElMessage.error('复制失败，请检查浏览器剪贴板权限');
@@ -600,6 +603,7 @@ async function submitStatus() {
             @click="operationsOpen = !operationsOpen"
             >{{ operationsOpen ? '收起操作' : '展开操作' }}</el-button
           >
+          <TrackingLabelSwitch />
           <el-button :icon="Setting" :loading="columnsOpening" @click="openColumnDialog"
             >表头设置</el-button
           ><el-button :icon="Refresh" :loading="loading" @click="refresh">刷新</el-button>
@@ -675,7 +679,7 @@ async function submitStatus() {
             v-model="filters.q"
             :prefix-icon="Search"
             clearable
-            placeholder="搜索订单号、WalmartSku、采购Sku、商品或物流单号"
+            :placeholder="`搜索订单号、WalmartSku、采购Sku、商品或${display.labels.trackingNumber}`"
             class="search-input"
           /><el-button :icon="Search" @click="openBatchOrderDialog"
             >批量订单号{{ batchOrderCount ? ` (${batchOrderCount})` : '' }}</el-button
@@ -1020,7 +1024,7 @@ async function submitStatus() {
           @click="openStatusDialog('orderStatus')"
           >批量更改运营订单状态</el-button
         ><el-button size="small" :icon="CopyDocument" @click="copyTrackingNumbers"
-          >复制物流单号</el-button
+          >复制{{ display.labels.trackingNumber }}</el-button
         ><el-button
           v-if="notesAllowed"
           size="small"

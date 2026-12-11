@@ -15,6 +15,10 @@ const platformReadOnly = (field) =>
   field.group === 'product' || ['orderNumber', 'shopName', 'fulfillmentParty'].includes(field.key);
 const derivedPurchaseFields = new Set(['purchaseLimit', 'priceFactor']);
 const financeKeys = new Set([
+  'settlementOrderAmount',
+  'settlementExchangeRate',
+  'settlementRateDate',
+  'settlementRateSource',
   'commissionRate',
   'commissionAmount',
   'purchaseDiscount',
@@ -108,7 +112,11 @@ const sections = [
     label: '采购与交付',
     note: '采购准备、物流记录及结算；售后请进入采购售后工单',
   },
-  { key: 'finance', label: '利润核算', note: '结算时佣金、成本、退款及争议成功金额；金额单位 USD' },
+  {
+    key: 'finance',
+    label: '利润核算',
+    note: '结算、采购成本及采购退款使用 USD；Walmart退款保留订单原币',
+  },
 ];
 const sectionFields = (key) =>
   key === 'finance'
@@ -186,7 +194,7 @@ async function save() {
     if (error.response?.status === 409) {
       const details = error.response.data.details;
       conflictMessage.value = details?.length
-        ? `以下字段已发生变化：${details.map((entry) => entry.label || entry.field).join('、')}。本次填写内容已保留，请核对最新数据后再修改。`
+        ? `以下字段已发生变化：${details.map((entry) => meta.fieldMap[entry.field]?.label || entry.label || entry.field).join('、')}。本次填写内容已保留，请核对最新数据后再修改。`
         : `${error.response.data.message}。本次填写内容已保留。`;
     }
   } finally {

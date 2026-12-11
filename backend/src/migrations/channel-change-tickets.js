@@ -1,3 +1,4 @@
+import { migrateTicketReadPositions } from '../services/ticket-unread.js';
 import { DataTypes } from 'sequelize';
 import { db, ChannelChangeTicket, ChannelChangeRecord } from '../models.js';
 
@@ -27,4 +28,5 @@ export async function migrateChannelChangeTickets() {
       allowNull: true,
     });
   }
+  await migrateTicketReadPositions('channel-change-tickets');
 }

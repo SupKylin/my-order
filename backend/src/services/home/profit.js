@@ -83,10 +83,10 @@ export function createProfitStatistics(now = Date.now(), range = null) {
           continue;
         }
         row.calculatedItems++;
-        row.sales += moneyUnits(item.orderAmount);
+        row.sales += moneyUnits(calculation.settlementOrderAmount);
         row.commission += moneyUnits(calculation.commissionAmount);
         row.cost += moneyUnits(item.purchase.purchaseCost);
-        row.walmartRefund += moneyUnits(calculation.walmartRefundAmount) ?? 0n;
+        row.walmartRefund += moneyUnits(calculation.walmartRefundUsdAmount) ?? 0n;
         row.purchaseRefund += moneyUnits(calculation.purchaseRefundAmount) ?? 0n;
         row.dispute += moneyUnits(calculation.disputeSuccessAmount) ?? 0n;
         row.profit += moneyUnits(calculation.orderProfit);

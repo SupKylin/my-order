@@ -10,9 +10,9 @@ import BusinessDatePicker from '../components/BusinessDatePicker.vue';
 
 const report = ref(null),
   loading = ref(false);
-const draft = reactive({ dates: [], storeIds: [], ownerId: null });
+const draft = reactive({ marketplace: 'US', dates: [], storeIds: [], ownerId: null });
 const datePicker = ref(null);
-const applied = ref({ scope: 'summary', storeIds: [], ownerId: null });
+const applied = ref({ scope: 'summary', marketplace: 'US', storeIds: [], ownerId: null });
 const stores = computed(() => report.value?.storeOptions || []);
 let requestVersion = 0;
 async function load() {
@@ -36,6 +36,7 @@ function query() {
   if (datePicker.value && !datePicker.value.validate(draft.dates)) return;
   applied.value = {
     scope: 'summary',
+    marketplace: draft.marketplace,
     storeIds: [...draft.storeIds],
     ownerId: draft.ownerId || null,
     startDate: draft.dates?.[0],
@@ -58,6 +59,17 @@ onMounted(load);
         <el-button :icon="Refresh" :loading="loading" @click="load">刷新统计</el-button>
       </div>
       <div class="global-filters">
+        <el-select
+          v-model="draft.marketplace"
+          aria-label="统计站点"
+          style="width: 180px"
+          @change="draft.storeIds = []"
+        >
+          <el-option label="美国站（USD）" value="US" /><el-option
+            label="加拿大站（CAD）"
+            value="CA"
+          />
+        </el-select>
         <BusinessDatePicker
           ref="datePicker"
           policy="storeSummary"

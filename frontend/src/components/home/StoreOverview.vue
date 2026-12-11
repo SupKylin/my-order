@@ -28,7 +28,7 @@ const paid = computed(() => settlementSummary(filtered.value, today.value, 'prev
 const refunds = computed(() => settlementSummary(filtered.value, today.value, 'monthlyRefund'));
 const cards = computed(() => [
   {
-    label: '当月退款额汇总（USD）',
+    label: `当月退款额汇总（${props.report?.currency || 'USD'}）`,
     value: refunds.value.value,
     note: `PST 本月1日至今 · 已获取 ${refunds.value.available} 家 · 未获取 ${refunds.value.missing} 家 · 非完整或历史数据 ${refunds.value.historical} 家`,
     persistentNote: true,
@@ -36,20 +36,24 @@ const cards = computed(() => [
   { label: '店铺', value: filtered.value.length, note: `已统计 ${ready.value.length} 家` },
   { label: '期间订单', value: sum('totalOrders'), note: '客户订单号去重' },
   {
-    label: '期间销售额（USD）',
+    label: `期间销售额（${props.report?.currency || 'USD'}）`,
     value: moneySum('totalSales'),
     note: '商品金额 + 运费，排除取消商品行',
   },
   { label: '昨日订单', value: sum('yesterdayOrders'), note: '所选期间内的 PST 昨日' },
-  { label: '昨日销售额（USD）', value: moneySum('yesterdaySales'), note: '所选期间内的 PST 昨日' },
   {
-    label: '待结算金额汇总（USD）',
+    label: `昨日销售额（${props.report?.currency || 'USD'}）`,
+    value: moneySum('yesterdaySales'),
+    note: '所选期间内的 PST 昨日',
+  },
+  {
+    label: `待结算金额汇总（${props.report?.currency || 'USD'}）`,
     value: settlement.value.value,
     note: `已获取 ${settlement.value.available} 家 · 未获取 ${settlement.value.missing} 家 · 历史金额 ${settlement.value.historical} 家`,
     persistentNote: true,
   },
   {
-    label: '上期平台已支付金额汇总（USD）',
+    label: `上期平台已支付金额汇总（${props.report?.currency || 'USD'}）`,
     value: paid.value.value,
     note: `已获取 ${paid.value.available} 家 · 未获取 ${paid.value.missing} 家 · 历史金额 ${paid.value.historical} 家；以各店铺报表账期为准，非银行到账`,
     persistentNote: true,
@@ -140,14 +144,20 @@ function time(value) {
             ><template #default="{ row }"
               ><RemoteMetric :metric="row.remote.publishedSku" /></template
           ></el-table-column>
-          <el-table-column label="待结算金额（USD）" width="205"
+          <el-table-column
+            :label="'待结算金额（USD）'.replace('USD', report?.currency || 'USD')"
+            width="205"
             ><template #default="{ row }"><RemoteMetric :metric="row.remote.settlement" /></template
           ></el-table-column>
-          <el-table-column label="上期平台已支付金额（USD）" width="230"
+          <el-table-column
+            :label="'上期平台已支付金额（USD）'.replace('USD', report?.currency || 'USD')"
+            width="230"
             ><template #default="{ row }"
               ><RemoteMetric :metric="row.remote.previousPayment" /></template
           ></el-table-column>
-          <el-table-column label="当月退款额（USD）" width="235"
+          <el-table-column
+            :label="'当月退款额（USD）'.replace('USD', report?.currency || 'USD')"
+            width="235"
             ><template #default="{ row }"
               ><RemoteMetric :metric="row.remote.monthlyRefund" /></template
           ></el-table-column>
@@ -155,7 +165,7 @@ function time(value) {
             <el-table-column
               v-for="[key, label] in performance"
               :key="key"
-              :label="label"
+              :label="label.replace('USD', report?.currency || 'USD')"
               width="150"
               ><template #default="{ row }"
                 ><RemoteMetric :metric="row.remote[key]" unit="%" /></template
@@ -164,7 +174,7 @@ function time(value) {
           <el-table-column
             v-for="[key, label, unit] in columns"
             :key="key"
-            :label="label"
+            :label="label.replace('USD', report?.currency || 'USD')"
             :min-width="unit === '金额' ? 165 : 125"
             align="right"
           >

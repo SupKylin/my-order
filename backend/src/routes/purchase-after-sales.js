@@ -1,3 +1,4 @@
+import { nextUnread, unreadByTicket, markTicketRead } from '../services/ticket-unread.js';
 import { Router } from 'express';
 import {
   purchaseAfterSaleOptions,
@@ -6,6 +7,7 @@ import {
   getPurchaseAfterSale,
   replyPurchaseAfterSale,
   changePurchaseAfterSaleStatus,
+  setPurchaseAfterSaleStage,
   markSupplierFeedback,
   markPurchaseReplied,
   savePurchaseRefundAmount,
@@ -18,6 +20,22 @@ export function createPurchaseAfterSalesRouter() {
   router.post('/', async (req, res) =>
     res.status(201).json(await createPurchaseAfterSale(req.body, req.user)),
   );
+  router.get('/unread', async (req, res) =>
+    res.json(await unreadByTicket('purchase-after-sales', req.user)),
+  );
+  router.get('/unread/next', async (req, res) =>
+    res.json(await nextUnread('purchase-after-sales', req.user, req.query.ticketId)),
+  );
+  router.put('/:id/read', async (req, res) => {
+    await markTicketRead(
+      'purchase-after-sales',
+      req.params.id,
+      req.body?.recordId,
+      req.user,
+      req.body?.single === true,
+    );
+    res.sendStatus(204);
+  });
   router.get('/:id', async (req, res) =>
     res.json(await getPurchaseAfterSale(req.params.id, req.query, req.user)),
   );
@@ -26,6 +44,9 @@ export function createPurchaseAfterSalesRouter() {
   );
   router.post('/:id/status', async (req, res) =>
     res.json(await changePurchaseAfterSaleStatus(req.params.id, req.body, req.user)),
+  );
+  router.put('/:id/sale-stage', async (req, res) =>
+    res.json(await setPurchaseAfterSaleStage(req.params.id, req.body, req.user)),
   );
   router.post('/:id/supplier-feedback', async (req, res) =>
     res.json(await markSupplierFeedback(req.params.id, req.user)),

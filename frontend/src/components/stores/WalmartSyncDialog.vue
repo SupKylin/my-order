@@ -114,6 +114,12 @@ onUnmounted(() => clearInterval(timer));
   >
     <div v-loading="initializing">
       <el-alert
+        v-if="!store.clientId || !store.clientSecret"
+        type="warning"
+        :closable="false"
+        title="此店铺的 Walmart API 已解绑。历史同步记录仍可查看；如需接入其他站点，请在店铺管理中新增独立店铺。"
+      />
+      <el-alert
         type="info"
         :closable="false"
         title="正式环境：成功保存订单后，仅自动确认卖家自配送的 Created 订单。采购信息保留，WFS 跳过确认。"
@@ -122,13 +128,21 @@ onUnmounted(() => clearInterval(timer));
         <el-tag :type="status.state?.enabled ? 'success' : 'info'">{{
           status.state?.enabled ? '每 20 分钟同步 · 店铺并发' : '未启用 / 已暂停'
         }}</el-tag>
-        <el-button :loading="busy" @click="toggle">{{
-          status.state?.enabled ? '暂停同步' : '启用自动同步'
-        }}</el-button>
+        <el-button
+          :loading="busy"
+          :disabled="!store.clientId || !store.clientSecret"
+          @click="toggle"
+          >{{ status.state?.enabled ? '暂停同步' : '启用自动同步' }}</el-button
+        >
         <el-button
           type="primary"
           :loading="busy"
-          :disabled="!status.state?.enabled || status.state?.status === 'running'"
+          :disabled="
+            !store.clientId ||
+            !store.clientSecret ||
+            !status.state?.enabled ||
+            status.state?.status === 'running'
+          "
           @click="sync"
           >立即同步 / 重试</el-button
         >
@@ -210,7 +224,12 @@ onUnmounted(() => clearInterval(timer));
         start-placeholder="开始时间"
         end-placeholder="结束时间"
       />
-      <el-button :loading="previewing" @click="queryPreview">查询预览</el-button>
+      <el-button
+        :loading="previewing"
+        :disabled="!store.clientId || !store.clientSecret"
+        @click="queryPreview"
+        >查询预览</el-button
+      >
     </div>
     <p class="muted">
       选择器使用当前浏览器当地时间；订单详情显示固定 PST（UTC−8）。最多预览 31 天、200 个订单。

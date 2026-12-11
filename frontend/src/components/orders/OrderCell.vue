@@ -119,6 +119,9 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
       >三方</el-tag
     >
   </template>
+  <span v-else-if="['orderAmount', 'tax'].includes(field.key)"
+    >{{ money(value) }} {{ row.currency || 'USD' }}</span
+  >
   <template v-else-if="field.key === 'returnStatuses'">
     <span v-if="!value?.length" class="muted">—</span>
     <el-tag
@@ -137,7 +140,8 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
       row[field.key === 'walmartRefundAmount' ? 'walmartRefundMessage' : 'purchaseRefundMessage']
     "
     :class="{ muted: value == null }"
-    >{{ money(value) }}</span
+    >{{ money(value) }}
+    {{ field.key === 'walmartRefundAmount' ? row.currency || 'USD' : 'USD' }}</span
   >
   <span
     v-else-if="['commissionRate', 'commissionAmount', 'orderProfit'].includes(field.key)"
@@ -232,7 +236,10 @@ const safeLink = computed(() => (/^https?:\/\//i.test(value.value || '') ? value
   <span v-else-if="field.type === 'date' || field.type === 'datetime'">{{
     fmtDate(value, field.type === 'datetime')
   }}</span>
-  <span v-else-if="field.type === 'money'">{{ money(value) }}</span>
+  <span v-else-if="field.type === 'money'"
+    >{{ money(value) }}
+    {{ field.key === 'walmartRefundAmount' ? row.currency || 'USD' : 'USD' }}</span
+  >
   <span v-else-if="field.type === 'multiselect'">{{ value?.join(' / ') || '—' }}</span>
   <a
     v-else-if="field.type === 'url' && safeLink"

@@ -1,4 +1,5 @@
 import { createExternalPurchaseOrdersRouter } from './external-purchase-orders.js';
+import { openTicketUnreadStream } from '../services/ticket-unread-events.js';
 import { Router } from 'express';
 import { requireAuth } from '../auth.js';
 import { requireCsrf } from '../middleware/security.js';
@@ -28,6 +29,7 @@ export function createApiRouter() {
   router.use('/auth', createAuthRouter());
   router.use(requireAuth, requireCsrf);
   router.use(auditRequests, authorizeApi);
+  router.get('/ticket-unread-events', openTicketUnreadStream);
   router.use('/audit-logs', createAuditRouter());
   router.use('/management', createManagementRouter());
   router.use(createDashboardRouter());

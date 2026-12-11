@@ -57,6 +57,7 @@ export async function configureSync(id, enabled, actor) {
     // 与删除店铺串行：等待删除事务后重新检查，避免重新生成孤立的同步配置。
     const store = await Store.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
     assert(store, '店铺不存在', 404);
+    if (enabled) assert(store.clientId && store.clientSecret, '请先绑定 Walmart API 凭据');
     const [state] = await WalmartSync.findOrCreate({
       where: { storeId: id },
       defaults: { enabled, startedAt: new Date(WALMART_ORDER_START_MS), actorId: actor.id },
@@ -119,6 +120,7 @@ export async function previewOrders(
   { clientFactory = (store) => new WalmartClient(store) } = {},
 ) {
   const store = await getStore(id);
+  assert(store.clientId && store.clientSecret, '该店铺尚未绑定 Walmart API');
   const requestedStart = new Date(input.start);
   const start = new Date(Math.max(requestedStart.getTime(), WALMART_ORDER_START_MS));
   const end = new Date(input.end);
@@ -366,6 +368,8 @@ async function executeSync(
 export async function startSync(id, options) {
   const state = await WalmartSync.findByPk(id);
   assert(state?.enabled, '请先启用该店铺同步');
+  const store = await getStore(id);
+  assert(store.clientId && store.clientSecret, '该店铺尚未绑定 Walmart API');
   if (running.has(Number(id))) throw new AppError(409, '该店铺正在同步，请稍后查看结果');
   assert(
     running.size < MAX_SYNC_CONCURRENCY,

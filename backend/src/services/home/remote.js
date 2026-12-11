@@ -76,6 +76,19 @@ export async function fetchRemoteMetrics(
 ) {
   const result = { financeFormat: 2, returnsVersion: RETURNS_VERSION };
   const requests = new Map();
+  if (store.marketplace === 'CA') {
+    const unsupported = {
+      status: 'unavailable',
+      statusText: '加拿大站暂不可用',
+      error: '加拿大站绩效及财务报表尚未适配，不使用美国站报表或将缺失金额记为0',
+    };
+    return {
+      ...result,
+      ...Object.fromEntries(Object.keys(REMOTE_METRICS).map((key) => [key, { ...unsupported }])),
+      monthlyReturns: { ...unsupported, version: RETURNS_VERSION, ...refundMonth(now) },
+      reconciliation: { ...unsupported, version: RECON_VERSION },
+    };
+  }
   // 同一店铺串行复用 token；外层限制同时更新的店铺数量，避免突发请求。
   for (const [key, path] of Object.entries(REMOTE_METRICS)) {
     if (retryOnly && previous[key]?.status === 'ok') {
