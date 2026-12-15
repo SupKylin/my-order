@@ -8,6 +8,7 @@ import {
   replyPurchaseAfterSale,
   changePurchaseAfterSaleStatus,
   setPurchaseAfterSaleStage,
+  setPurchaseAfterSaleResult,
   markSupplierFeedback,
   markPurchaseReplied,
   savePurchaseRefundAmount,
@@ -47,6 +48,9 @@ export function createPurchaseAfterSalesRouter() {
   );
   router.put('/:id/sale-stage', async (req, res) =>
     res.json(await setPurchaseAfterSaleStage(req.params.id, req.body, req.user)),
+  );
+  router.put('/:id/after-sale-result', async (req, res) =>
+    res.json(await setPurchaseAfterSaleResult(req.params.id, req.body, req.user)),
   );
   router.post('/:id/supplier-feedback', async (req, res) =>
     res.json(await markSupplierFeedback(req.params.id, req.user)),

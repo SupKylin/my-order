@@ -83,7 +83,7 @@ async function markFeedback(row, replied = false) {
   if (
     !canFeedback.value ||
     row[replied ? 'purchaseReplied' : 'supplierFeedback'] ||
-    !row.item.manualEditable ||
+    !row.editable ||
     feedbackBusy.has(row.id)
   )
     return;
@@ -472,6 +472,9 @@ onBeforeUnmount(() => {
         <el-table-column label="售前/售中/售后" width="140">
           <template #default="{ row }">{{ row.saleStage || '未设置' }}</template>
         </el-table-column>
+        <el-table-column label="售后结果" min-width="210" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.afterSaleResult || '未设置' }}</template>
+        </el-table-column>
         <el-table-column label="采购状态" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">{{ row.item.purchaseStatus?.trim() || '未填写' }}</template>
         </el-table-column>
@@ -553,7 +556,7 @@ onBeforeUnmount(() => {
                 {{ row.item.isLoss ? '取消亏损标记' : '标记亏损' }}
               </el-button>
               <el-button
-                v-if="canFeedback && row.item.manualEditable"
+                v-if="canFeedback && row.editable"
                 link
                 type="primary"
                 :loading="feedbackBusy.has(row.id)"
@@ -562,7 +565,7 @@ onBeforeUnmount(() => {
                 >已反馈</el-button
               >
               <el-button
-                v-if="canFeedback && row.item.manualEditable"
+                v-if="canFeedback && row.editable"
                 link
                 type="primary"
                 :loading="feedbackBusy.has(row.id)"

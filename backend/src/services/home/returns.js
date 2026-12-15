@@ -1,3 +1,4 @@
+import { accountingCurrency } from '../../lib/walmart-market.js';
 import { amountText, amountUnits, pstDay } from './statistics.js';
 import { WALMART_ORDER_START_MS } from '../walmart/order-range.js';
 
@@ -262,7 +263,7 @@ export function monthlyReturnsMetric(cache, now = Date.now()) {
     periodStart: range.periodStart,
     periodEnd: range.periodEnd,
     value,
-    currency: cache.currency || 'USD',
+    currency: accountingCurrency(cache.currency || 'USD'),
     status,
     statusText,
     error,

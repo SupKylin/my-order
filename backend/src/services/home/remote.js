@@ -1,4 +1,5 @@
 import { fetchCanadaPerformance } from './canada.js';
+import { fetchCanadaPublishedSku } from './canada-items.js';
 import { SELLER_REFUND_VERSION } from './seller-refund.js';
 import { WalmartClient } from '../walmart/client.js';
 import { fetchReconciliation, RECON_VERSION } from './reconciliation.js';
@@ -99,13 +100,15 @@ export async function fetchRemoteMetrics(
     }
     try {
       result[key] = {
-        ...parseRemoteMetric(
-          key,
-          await (() => {
-            if (!requests.has(path)) requests.set(path, client.request(path));
-            return requests.get(path);
-          })(),
-        ),
+        ...(isCanada && key === 'publishedSku'
+          ? await fetchCanadaPublishedSku(client)
+          : parseRemoteMetric(
+              key,
+              await (() => {
+                if (!requests.has(path)) requests.set(path, client.request(path));
+                return requests.get(path);
+              })(),
+            )),
         status: 'ok',
         fetchedAt: now.toISOString(),
       };

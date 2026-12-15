@@ -162,7 +162,10 @@ defineExpose({
             >关闭订单</el-button
           >
         </div>
-        <span v-else class="muted" title="由 Walmart 同步维护">WFS 只读</span>
+        <div v-else class="order-row-actions">
+          <el-button link type="primary" @click="emit('after-sale', row)">采购售后</el-button>
+          <span class="muted" title="订单字段由 Walmart 同步维护">WFS 订单只读</span>
+        </div>
       </template></el-table-column
     >
     <template #empty

@@ -179,7 +179,14 @@ test('加拿大在线 SKU 与 Pro Seller 走 Global 接口，不调用美国绩�
     currency: 'CAD',
     async request(path) {
       paths.push(path);
-      if (path === '/v3/items/count?status=PUBLISHED') return { PUBLISHED: 2 };
+      if (path.startsWith('/v3/items?'))
+        return {
+          totalItems: 2,
+          ItemResponse: [
+            { sku: 'A', publishedStatus: 'PUBLISHED' },
+            { sku: 'B', publishedStatus: 'PUBLISHED' },
+          ],
+        };
       if (path === '/v3/insights/sellerIncentives')
         return {
           status: 'OK',
@@ -213,11 +220,12 @@ test('加拿大在线 SKU 与 Pro Seller 走 Global 接口，不调用美国绩�
   assert.equal(result.canadaPerformance.status, 'ok');
   assert.equal(result.canadaPerformance.criteria.onTimeDeliveryRate.value, 93);
   assert.equal(result.canadaPerformance.criteria.cancellationRate.value, 0);
-  assert.ok(paths.includes('/v3/items/count?status=PUBLISHED'));
+  assert.ok(paths.some((path) => path.startsWith('/v3/items?')));
+  assert.ok(!paths.some((path) => path.includes('/items/count')));
   assert.ok(
     paths.every(
       (path) =>
-        path === '/v3/items/count?status=PUBLISHED' ||
+        path.startsWith('/v3/items?') ||
         path === '/v3/insights/sellerIncentives' ||
         path.startsWith('/v3/returns?'),
     ),

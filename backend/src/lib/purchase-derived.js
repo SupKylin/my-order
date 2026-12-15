@@ -62,31 +62,12 @@ const ZERO_POINT_EIGHT_FIVE = parseDecimal('0.85');
  * 根据订单金额、税费和采购商品链接金额计算系统派生采购字段。
  * 计算全程使用 BigInt，避免浮点数在金额和系数上的舍入误差。
  */
-export function derivePurchaseFields({
-  orderAmount,
-  tax,
-  purchaseLinkAmount,
-  currency = 'USD',
-  settlementFx,
-}) {
-  let order = parseDecimal(orderAmount);
-  if (currency !== 'USD') {
-    const rate =
-      settlementFx?.base === 'CAD' && settlementFx?.quote === 'USD' && currency === 'CAD'
-        ? parseDecimal(settlementFx.rate)
-        : null;
-    order = order && rate && rate.integer > 0n ? multiply(order, rate) : null;
-  }
+export function derivePurchaseFields({ orderAmount, tax, purchaseLinkAmount }) {
+  // CAD 原始数值按 1:1 纳入 USD 核算，包括税费；不读取历史汇率。
+  const order = parseDecimal(orderAmount);
   const link = parseDecimal(purchaseLinkAmount);
-  let taxValue =
+  const taxValue =
     tax === null || tax === undefined || tax === '' ? { integer: 0n, scale: 0 } : parseDecimal(tax);
-  if (currency !== 'USD' && taxValue) {
-    const rate =
-      settlementFx?.base === 'CAD' && settlementFx?.quote === 'USD'
-        ? parseDecimal(settlementFx.rate)
-        : null;
-    taxValue = rate && rate.integer > 0n ? multiply(taxValue, rate) : null;
-  }
   if (!order || !link || !taxValue)
     return {
       purchaseLimit: link

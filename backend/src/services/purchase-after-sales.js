@@ -13,12 +13,13 @@ import {
   AuditLog,
   Purchase,
 } from '../models.js';
-import { AFTER_SALE_STAGES } from '../fields.js';
+import { AFTER_SALE_STAGES, AFTER_SALE_RESULTS } from '../fields.js';
 import { storedChannels } from '../lib/channels.js';
 import { queueAfterSaleNotification } from './wecom-after-sales.js';
 import { assert } from '../errors.js';
 import { requirePermission, assertItemAccess, storeScope } from '../permissions.js';
-import { assertOrderEditable, isWfsOrder } from '../lib/order-write-policy.js';
+import { isWfsOrder } from '../lib/order-write-policy.js';
+import { assertOrderOpen } from '../lib/order-closure.js';
 import { filterValues } from '../lib/filter-values.js';
 import { decimalText } from '../lib/decimal.js';
 
@@ -137,7 +138,9 @@ function summary(ticket) {
     id: value.id,
     itemId: value.itemId,
     status: value.status,
+    editable: !item.isManuallyClosed,
     saleStage: value.saleStage,
+    afterSaleResult: value.afterSaleResult,
     version: value.version,
     creatorName: value.creatorName,
     supplierFeedback: Boolean(value.supplierFeedbackAt),
@@ -272,7 +275,7 @@ export async function createPurchaseAfterSale(input, user) {
     });
     assert(item, '商品明细不存在', 404);
     await assertItemAccess(item, user, transaction);
-    assertOrderEditable(item);
+    assertOrderOpen(item);
     const data = await messageInput(input, user, transaction);
     const existing = await Ticket.findOne({
       where: { itemId: item.id },
@@ -478,7 +481,7 @@ export async function getPurchaseAfterSale(id, query, user) {
 export async function replyPurchaseAfterSale(id, input, user) {
   return db.transaction(async (transaction) => {
     const { ticket, item } = await findTicket(id, user, transaction, true);
-    assertOrderEditable(item);
+    assertOrderOpen(item);
     const data = await messageInput(input, user, transaction);
     const previous = await Record.findOne({
       where: { ticketId: ticket.id, requestId: data.requestId },
@@ -511,7 +514,7 @@ export async function changePurchaseAfterSaleStatus(id, input, user) {
   assert(['open', 'completed'].includes(input?.status), '工单状态无效');
   return db.transaction(async (transaction) => {
     const { ticket, item } = await findTicket(id, user, transaction, true);
-    assertOrderEditable(item);
+    assertOrderOpen(item);
     assert(
       Number.isSafeInteger(input.version) && input.version === ticket.version,
       '工单已有新记录或状态变化，请刷新后再操作',
@@ -550,7 +553,7 @@ export async function setPurchaseAfterSaleStage(id, input, user) {
   assert(AFTER_SALE_STAGES.includes(input?.saleStage), '请选择售前、售中或售后');
   return db.transaction(async (transaction) => {
     const { ticket, item } = await findTicket(id, user, transaction, true);
-    assertOrderEditable(item);
+    assertOrderOpen(item);
     const before = ticket.saleStage;
     if (before !== input.saleStage) {
       assert(input.version === ticket.version, '工单已更新，请刷新后再选择阶段', 409);
@@ -580,6 +583,44 @@ export async function setPurchaseAfterSaleStage(id, input, user) {
   });
 }
 
+export async function setPurchaseAfterSaleResult(id, input, user) {
+  assert(AFTER_SALE_RESULTS.includes(input?.afterSaleResult), '请选择有效的售后结果');
+  return db.transaction(async (transaction) => {
+    const { ticket, item } = await findTicket(id, user, transaction, true);
+    assertOrderOpen(item);
+    const before = ticket.afterSaleResult;
+    if (before !== input.afterSaleResult) {
+      assert(input.version === ticket.version, '工单已更新，请刷新后再选择售后结果', 409);
+      await ticket.update(
+        {
+          afterSaleResult: input.afterSaleResult,
+          version: ticket.version + 1,
+          lastActivityAt: new Date(),
+        },
+        { transaction },
+      );
+      await AuditLog.create(
+        {
+          action: 'purchase_after_sale',
+          entityId: String(ticket.id),
+          userId: user.id,
+          details: {
+            resource: 'purchase-after-sales',
+            kind: 'after_sale_result',
+            itemId: item.id,
+            actorName: user.displayName,
+            content: '修改工单售后结果',
+            before: { afterSaleResult: before },
+            after: { afterSaleResult: ticket.afterSaleResult },
+          },
+        },
+        { transaction },
+      );
+    }
+    return { afterSaleResult: ticket.afterSaleResult, version: ticket.version };
+  });
+}
+
 function refundAmount(value) {
   assert(value === null || ['string', 'number'].includes(typeof value), '采购退款金额格式无效');
   const text = value === null ? '' : String(value).trim();
@@ -592,7 +633,7 @@ function refundAmount(value) {
 export async function savePurchaseRefundAmount(id, input, user) {
   return db.transaction(async (transaction) => {
     const { ticket, item } = await findTicket(id, user, transaction, true);
-    assertOrderEditable(item);
+    assertOrderOpen(item);
     assert(ticket.status === 'open', '工单已结束，请先重新打开再修改采购退款金额', 409);
     assert(
       Number.isSafeInteger(input?.version) && input.version === ticket.version,
@@ -646,7 +687,7 @@ async function markProcurementFlag(id, user, field, kind, content) {
   requirePermission(user, 'procurement');
   return db.transaction(async (transaction) => {
     const { ticket, item } = await findTicket(id, user, transaction, true);
-    assertOrderEditable(item);
+    assertOrderOpen(item);
     // 单向标记，重复提交保留首次操作人和时间，不重复记录日志。
     if (!ticket[`${field}At`]) {
       const now = new Date();

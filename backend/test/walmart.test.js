@@ -224,7 +224,7 @@ test('取消申请按商品行独立保存，不将已确认改为已取消，FA
   }
 });
 
-test('官方图片直接映射到商品图片字段，缺失图片清空旧值，不接受其他域名', () => {
+test('官方图片直接映射到商品图片字段，缺失返回空，不接受其他域名', () => {
   const raw = order();
   const line = raw.orderLines.orderLine[0];
   const url = 'https://i5.walmartimages.com/test-product.jpeg';
@@ -457,4 +457,70 @@ test('订单列表分页阻止外部地址，不将 token 传到其他站点', a
     }
   }, /分页地址无效/);
   assert.equal(count, 2);
+});
+
+test('美加订单图片兼容主图字段，并只回退到同 SKU 商品图片', () => {
+  const raw = order();
+  const line = raw.orderLines.orderLine[0];
+  const sku = line.item.sku;
+  const url = 'https://i5.walmartimages.com/catalog.jpeg';
+  const orderUrl = 'https://i5.walmartimages.com/order.jpeg';
+  const alternateUrl = 'https://i5.walmartimages.com/alternate.jpeg';
+  for (const marketplace of ['US', 'CA']) {
+    const store = { id: 1, systemStoreName: '图片店铺', marketplace };
+    const localLine = structuredClone(line);
+    localLine.charges = { charge: [] };
+    for (const field of [
+      'imageUrl',
+      'mainImageUrl',
+      'mainImageURL',
+      'primaryImageUrl',
+      'thumbnailUrl',
+    ]) {
+      localLine.item = { sku, [field]: url };
+      assert.equal(mapOrderLine(store, raw, localLine).fields.productImage, url);
+      localLine.item = { sku };
+      const mapped = mapOrderLine(store, raw, localLine, { item: { sku, [field]: url } });
+      assert.equal(mapped.fields.productImage, url);
+      assert.equal(mapped.walmart.catalogImageUrl, url);
+    }
+    for (const images of [
+      [url],
+      [{ url }],
+      [null, {}, { url: 'https://evil.example/a' }, { url }],
+    ]) {
+      localLine.item = { sku, images };
+      assert.equal(mapOrderLine(store, raw, localLine).fields.productImage, url);
+    }
+    localLine.item = { sku, imageUrl: orderUrl, mainImageUrl: alternateUrl };
+    assert.equal(
+      mapOrderLine(store, raw, localLine, { item: { sku, mainImageUrl: url } }).fields.productImage,
+      orderUrl,
+    );
+    localLine.item = { sku, imageUrl: 'https://evil.example/a' };
+    assert.equal(
+      mapOrderLine(store, raw, localLine, { item: { sku, mainImageUrl: url } }).fields.productImage,
+      url,
+    );
+    for (const catalogSku of [undefined, 'ANOTHER-SKU']) {
+      const mapped = mapOrderLine(store, raw, localLine, {
+        item: { sku: catalogSku, mainImageUrl: url },
+      });
+      assert.equal(mapped.fields.productImage, null);
+      assert.equal(mapped.walmart.catalogImageVersion, null);
+    }
+    for (const invalid of [
+      'http://i5.walmartimages.com/a',
+      'https://walmartimages.com.evil.example/a',
+      'https://user@i5.walmartimages.com/a',
+      'https://i5.walmartimages.com:3000/a',
+    ]) {
+      assert.equal(
+        mapOrderLine(store, raw, localLine, {
+          item: { sku, mainImageUrl: invalid, images: [{ url: invalid }] },
+        }).fields.productImage,
+        null,
+      );
+    }
+  }
 });

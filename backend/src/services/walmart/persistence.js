@@ -7,6 +7,7 @@ import { validatePatch } from '../../validation.js';
 import { assert } from '../../errors.js';
 import { mapOrderLine, sourceKey, orderLines, isActiveOrder } from './mapping.js';
 import { warmProductImages } from '../thumbnail-warmer.js';
+import { walmartImage } from '../../lib/product-image.js';
 
 export async function persistOrder(store, order, catalog, actor) {
   const lines = orderLines(order);
@@ -79,6 +80,11 @@ export async function persistOrder(store, order, catalog, actor) {
         );
         // 保留历史人工图片；新记录及已有官方图片仍由 Walmart 同步维护。
         if (target?.productImage?.startsWith('/uploads/images/')) delete entry.fields.productImage;
+        // 订单详情/确认回执可能省略图片，商品接口也可能临时失败；不因此抹掉已有官方图。
+        if (!entry.fields.productImage && walmartImage(target?.productImage)) {
+          delete entry.fields.productImage;
+          entry.walmart.imageUrl = target.productImage;
+        }
         const saved = await upsertImported(entry.fields, transaction, actor, target, {
           walmartSync: true,
         });
@@ -104,7 +110,9 @@ export async function persistOrder(store, order, catalog, actor) {
     }),
   );
   warmProductImages(
-    uniqueEntries.filter((entry) => !closedEntries.has(entry)).map((entry) => entry.fields.productImage),
+    uniqueEntries
+      .filter((entry) => !closedEntries.has(entry))
+      .map((entry) => entry.fields.productImage),
   );
   return result;
 }

@@ -1,4 +1,4 @@
-import { walmartMarket, marketCurrency } from '../../lib/walmart-market.js';
+import { walmartMarket } from '../../lib/walmart-market.js';
 import { storeScope } from '../../permissions.js';
 import { snapshotSource } from './snapshot-source.js';
 import { sellerRefundLookup, SELLER_REFUND_VERSION } from './seller-refund.js';
@@ -258,7 +258,7 @@ export async function readHome(user, now = Date.now(), query = {}) {
         return {
           id: store.id,
           marketplace,
-          currency: marketCurrency(store),
+          currency: 'USD',
           name: store.systemStoreName,
           isThirdParty: Boolean(store.isThirdParty),
           walmartName: store.walmartStoreName,
@@ -280,7 +280,7 @@ export async function readHome(user, now = Date.now(), query = {}) {
                       ? {
                           status: 'unavailable',
                           statusText: '加拿大站财务报表暂不可用',
-                          error: '尚未核实加拿大站官方结算报表接口，不以 CAD 假充 USD',
+                          error: '尚未核实加拿大站官方结算报表接口',
                         }
                       : storeFinance(snapshot.remote?.reconciliation, now).previousPayment,
                   monthlyRefund: monthlyReturnsMetric(snapshot.remote?.monthlyReturns, now),
@@ -296,7 +296,7 @@ export async function readHome(user, now = Date.now(), query = {}) {
       });
       return {
         marketplace,
-        currency: marketCurrency({ marketplace }),
+        currency: 'USD',
         today: pstDay(now),
         measuredAt,
         stores: visibleStores,

@@ -1,12 +1,13 @@
 import { Sequelize, DataTypes } from 'sequelize';
 import { config } from './config.js';
-import { fields, ROLES, AFTER_SALE_STAGES } from './fields.js';
+import { fields, ROLES, AFTER_SALE_STAGES, AFTER_SALE_RESULTS } from './fields.js';
 import { decimalText } from './lib/decimal.js';
 import { storedChannels } from './lib/channels.js';
 import { priceFactorLevel } from './lib/price-factor.js';
 import { isWfsOrder } from './lib/order-write-policy.js';
 import { derivePurchaseFields } from './lib/purchase-derived.js';
 import { itemProfit } from './lib/order-profit.js';
+import { itemCurrency } from './lib/walmart-market.js';
 import { canClosePurchaseFailure } from './lib/order-closure.js';
 export const db = new Sequelize(config.db.database, config.db.username, config.db.password, {
   dialect: 'mysql',
@@ -238,6 +239,7 @@ export const PurchaseAfterSale = db.define(
     createdBy: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false },
     creatorName: { type: DataTypes.STRING(100), allowNull: false },
     saleStage: { type: DataTypes.ENUM(...AFTER_SALE_STAGES), allowNull: true },
+    afterSaleResult: { type: DataTypes.ENUM(...AFTER_SALE_RESULTS), allowNull: true },
     supplierFeedbackAt: { type: DataTypes.DATE(3), allowNull: true },
     supplierFeedbackBy: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
     supplierFeedbackName: { type: DataTypes.STRING(100), allowNull: true },
@@ -588,7 +590,6 @@ export function serializeItem(instance) {
     storeOwner: value.store?.owner || null,
     storeIsThirdParty: Boolean(value.store?.isThirdParty),
     marketplace: value.walmart?.marketplace || value.store?.marketplace || 'US',
-    settlementFx: value.purchase?.settlementFx || null,
     // 仅供未结算详情展示当前配置，不能覆盖结算快照或参与利润/导出。
     storeCommissionRate: value.store?.commissionRate ?? null,
     purchaseAfterSale: value.purchaseAfterSale || null,
@@ -617,11 +618,8 @@ export function serializeItem(instance) {
   // 工单存在即为采购售后，完毕后仍为“是”；不回写或迁移旧人工标记。
   result.afterSales = value.purchaseAfterSale ? '是' : '否';
   Object.assign(result, itemProfit(value));
-  if (result.currency === 'CAD') {
-    Object.assign(
-      result,
-      derivePurchaseFields({ ...result, settlementFx: value.purchase?.settlementFx }),
-    );
+  if (itemCurrency(value) === 'CAD') {
+    Object.assign(result, derivePurchaseFields(result));
     result.priceFactorLevel = priceFactorLevel(result.priceFactor);
   }
   result.sku = result.walmartSku;

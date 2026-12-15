@@ -3,27 +3,67 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { config } from '../../config.js';
 import { walmartImage } from '../product-image.js';
+import sharp from 'sharp';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const maxImageBytes = 5 * 1024 * 1024;
 const maxOriginalImageBytes = 15 * 1024 * 1024;
 
+/** 日志不包含完整 URL、查询参数或异常正文；imageKey 可定位同一图片的所有尝试。 */
+export function reportImageIssue(stage, url, error, extra = {}) {
+  const code = String(error?.code || error?.cause?.code || error?.name || 'Error');
+  console.warn(
+    '[export-image]',
+    JSON.stringify({
+      stage,
+      imageKey: createHash('sha256').update(String(url)).digest('hex'),
+      code: /^[A-Za-z0-9_]+$/.test(code) ? code : 'Error',
+      ...(Number.isInteger(error?.status) ? { httpStatus: error.status } : {}),
+      ...extra,
+    }),
+  );
+}
+
+function imageError(code, status) {
+  return Object.assign(new Error(code), { code, status });
+}
+
 /** 下载原图用于高分辨率导出，不做缩放或有损重编码。 */
 export async function downloadOriginalImage(url) {
   const safeUrl = walmartImage(url);
-  if (!safeUrl) throw new Error('图片地址无效');
+  if (!safeUrl) throw imageError('INVALID_IMAGE_URL');
   const response = await fetch(safeUrl, { redirect: 'error', signal: AbortSignal.timeout(12000) });
-  if (!response.ok || Number(response.headers.get('content-length')) > maxOriginalImageBytes) {
+  if (!response.ok) {
     await response.body?.cancel();
-    throw new Error('原图下载失败或超过15 MB');
+    throw imageError('IMAGE_HTTP_ERROR', response.status);
+  }
+  if (Number(response.headers.get('content-length')) > maxOriginalImageBytes) {
+    await response.body?.cancel();
+    throw imageError('IMAGE_TOO_LARGE');
   }
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body) {
     size += chunk.length;
-    if (size > maxOriginalImageBytes) throw new Error('原图超过15 MB');
+    if (size > maxOriginalImageBytes) throw imageError('IMAGE_TOO_LARGE');
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
+}
+
+async function validateOriginal(buffer) {
+  try {
+    await sharp(buffer, { limitInputPixels: 40000000, failOn: 'error' }).metadata();
+    return buffer;
+  } catch {
+    throw imageError('INVALID_IMAGE_DATA');
+  }
+}
+
+function retryable(error) {
+  if (['IMAGE_TOO_LARGE', 'INVALID_IMAGE_URL', 'INVALID_IMAGE_DATA'].includes(error?.code))
+    return false;
+  return !error?.status || [408, 429].includes(error.status) || error.status >= 500;
 }
 
 /** 单次下载有大小和超时上限，只允许官方地址且不跟随重定向。 */
@@ -59,6 +99,8 @@ export function createThumbnailCache({
   ttl = 7 * 24 * 60 * 60 * 1000,
   failureTtl = 5 * 60 * 1000,
   now = Date.now,
+  sleep = delay,
+  report = reportImageIssue,
 } = {}) {
   const pending = new Map();
   const pendingOriginal = new Map();
@@ -114,6 +156,48 @@ export function createThumbnailCache({
       }
     });
   }
+  async function saveOriginal(filename, buffer, url) {
+    const temporary = filename + '.' + randomUUID() + '.tmp';
+    try {
+      await fs.mkdir(originalDirectory, { recursive: true });
+      await fs.writeFile(temporary, buffer);
+      await fs.rename(temporary, filename);
+    } catch (error) {
+      // 缓存不可写不应丢弃已经下载成功的图片。
+      report('cache-write', url, error);
+    } finally {
+      await fs.rm(temporary, { force: true }).catch(() => {});
+    }
+  }
+  async function loadOriginal(url) {
+    const filename = path.join(
+      originalDirectory,
+      createHash('sha256').update(url).digest('hex') + '.bin',
+    );
+    let stale = null;
+    try {
+      const stat = await fs.stat(filename);
+      stale = await validateOriginal(await fs.readFile(filename));
+      if (now() - stat.mtimeMs < ttl) return stale;
+    } catch (error) {
+      if (error.code !== 'ENOENT') report('cache-read', url, error);
+    }
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        // 原图和缩略图共用并发限额；退避等待不占用下载位置。
+        const buffer = await schedule(async () => validateOriginal(await downloadOriginal(url)));
+        await saveOriginal(filename, buffer, url);
+        return buffer;
+      } catch (error) {
+        const retry = attempt < 3 && retryable(error);
+        report('original-download', url, error, { attempt, retry });
+        if (!retry) break;
+        await sleep(attempt * 500);
+      }
+    }
+    if (stale) report('fallback-stale-original', url);
+    return stale;
+  }
   return {
     get(value) {
       const url = walmartImage(value);
@@ -129,37 +213,27 @@ export function createThumbnailCache({
       const url = walmartImage(value);
       if (!url) return Promise.resolve(null);
       if (!pendingOriginal.has(url)) {
-        const filename = path.join(
-          originalDirectory,
-          createHash('sha256').update(url).digest('hex') + '.bin',
-        );
         pendingOriginal.set(
           url,
-          (async () => {
-            try {
-              const stat = await fs.stat(filename);
-              if (now() - stat.mtimeMs < ttl) return await fs.readFile(filename);
-            } catch {
-              /* 首次导出或原图缓存已清理时重新下载。 */
-            }
-            try {
-              const buffer = await downloadOriginal(url);
-              await fs.mkdir(originalDirectory, { recursive: true });
-              const temporary = filename + '.' + randomUUID() + '.tmp';
-              try {
-                await fs.writeFile(temporary, buffer);
-                await fs.rename(temporary, filename);
-              } finally {
-                await fs.rm(temporary, { force: true });
-              }
-              return buffer;
-            } catch {
-              return null;
-            }
-          })().finally(() => pendingOriginal.delete(url)),
+          loadOriginal(url).finally(() => pendingOriginal.delete(url)),
         );
       }
       return pendingOriginal.get(url);
+    },
+    async getCachedThumbnail(value) {
+      const url = walmartImage(value);
+      if (!url) return null;
+      const filename = path.join(
+        directory,
+        createHash('sha256').update(url).digest('hex') + '.png',
+      );
+      try {
+        // 同一地址的旧缩略图也可兜底，不再次请求已经失败的原图。
+        return await validateOriginal(await fs.readFile(filename));
+      } catch (error) {
+        if (error.code !== 'ENOENT') report('thumbnail-cache-read', url, error);
+        return null;
+      }
     },
   };
 }

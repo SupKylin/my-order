@@ -31,9 +31,11 @@ import {
   markSupplierFeedback,
   markPurchaseReplied,
   savePurchaseRefundAmount as saveRefund,
+  setPurchaseAfterSaleStage as stage,
+  setPurchaseAfterSaleResult as result,
 } from '../src/services/purchase-after-sales.js';
 import { migratePurchaseAfterSales } from '../src/migrations/purchase-after-sales.js';
-import { getItem, listOrders } from '../src/services/orders.js';
+import { getItem, listOrders, editItem } from '../src/services/orders.js';
 import { createApp } from '../src/app.js';
 import { hashPassword } from '../src/auth.js';
 import { drainAudit } from '../src/services/audit.js';
@@ -92,6 +94,7 @@ before(async () => {
   await db.sync();
   for (const key of [
     'saleStage',
+    'afterSaleResult',
     'supplierFeedbackAt',
     'supplierFeedbackBy',
     'supplierFeedbackName',
@@ -216,9 +219,8 @@ test('不同账号并发创建同一商品只产生一个工单，同订单不�
   assert.equal(await Ticket.count({ where: { itemId: items.a2.id } }), 1);
   assert.equal(await Ticket.count({ where: { itemId: [items.a.id, items.a2.id] } }), 2);
 });
-test('后端强制店铺权限及WFS只读；列表、详情、回复和状态均不能越权', async () => {
+test('后端强制店铺权限；列表、详情、回复和状态均不能越权', async () => {
   await rejects(() => create({ itemId: items.b.id, ...message() }, users.operator), 403);
-  await rejects(() => create({ itemId: items.wfs.id, ...message() }, users.admin), 403);
   await rejects(() => detail(ticketId, {}, users.other), 403);
   await rejects(() => reply(ticketId, message(), users.other), 403);
   await rejects(() => status(ticketId, { status: 'completed', version: 1 }, users.other), 403);
@@ -364,7 +366,7 @@ test('HTTP菜单权限、CSRF、生效标记和不可修改/删除API', async ()
   });
   assert.equal(response.status, 201);
 });
-test('同一消息同时重试只保存一次，订单变成WFS后已有工单只读', async () => {
+test('同一消息同时重试只保存一次，订单变成WFS后已有工单仍可沟通', async () => {
   const input = message('网络重试同一条消息');
   const result = await Promise.all([
     reply(ticketId, input, users.buyer),
@@ -375,11 +377,8 @@ test('同一消息同时重试只保存一次，订单变成WFS后已有工单�
   await items.a.update({ fulfillmentParty: 'WFS' });
   const data = await detail(ticketId, {}, users.operator);
   assert.equal(data.item.manualEditable, false);
-  await rejects(() => reply(ticketId, message(), users.operator), 403);
-  await rejects(
-    () => status(ticketId, { status: 'completed', version: data.version }, users.buyer),
-    403,
-  );
+  assert.equal(data.editable, true);
+  await reply(ticketId, message('WFS 售后继续沟通'), users.operator);
   await items.a.update({ fulfillmentParty: 'SellerFulfilled' });
 });
 test('店铺多选、所属账号与创建日期按北京日边界取交集，处理中数量独立于状态筛选', async () => {
@@ -811,7 +810,8 @@ test('反馈供应商默认否，采购与管理员可标记；并发幂等、�
   await status(ticket.id, { status: 'open', version: result.version }, users.admin);
   assert.equal((await detail(ticket.id, {}, users.admin)).supplierFeedback, true);
   await item.update({ fulfillmentParty: 'WFSFulfilled' });
-  await rejects(() => markSupplierFeedback(ticket.id, users.buyer), 403);
+  await markSupplierFeedback(ticket.id, users.buyer);
+  assert.equal((await detail(ticket.id, {}, users.buyer)).supplierFeedback, true);
   await rejects(() => markSupplierFeedback(99999999, users.admin), 404);
 });
 
@@ -1056,7 +1056,7 @@ test('采购退款金额为空禁止关闭，0可保存关闭，列表详情一�
   assert.equal(await Notification.count(), notifications);
 });
 
-test('采购退款金额拒绝非法格式，支持精确2位金额和显式清空，权限及WFS保护有效', async () => {
+test('采购退款金额拒绝非法格式，支持精确2位金额和显式清空，权限有效且WFS可保存退款', async () => {
   const { item, ticket } = await refundFixture('VALIDATION');
   for (const amount of [
     -1,
@@ -1124,10 +1124,8 @@ test('采购退款金额拒绝非法格式，支持精确2位金额和显式清�
   assert.deepEqual(audit.details.before, { purchaseRefundAmount: '12.30' });
   assert.deepEqual(audit.details.after, { purchaseRefundAmount: null });
   await item.update({ fulfillmentParty: 'WFSFulfilled' });
-  await rejects(
-    () => saveRefund(ticket.id, { purchaseRefundAmount: '0', version: d.version }, users.buyer),
-    403,
-  );
+  await saveRefund(ticket.id, { purchaseRefundAmount: '0', version: d.version }, users.buyer);
+  assert.equal((await detail(ticket.id, {}, users.buyer)).purchaseRefundAmount, '0.00');
 });
 
 test('退款金额修改采用版本和事务保护，旧版本不能覆盖，审计失败整笔回滚', async () => {
@@ -1244,7 +1242,7 @@ test('采购已回复：默认否、权限/CSRF、并发幂等、不推送通知
   assert.equal(+new Date(data.purchaseRepliedAt), firstTime);
 });
 
-test('已回复支持主管，关闭订单/WFS只读，审计失败整笔回滚', async () => {
+test('已回复支持主管和WFS，关闭订单只读，审计失败整笔回滚', async () => {
   const supervisor = await User.create({
     username: 'reply-supervisor',
     displayName: '主管',
@@ -1257,8 +1255,7 @@ test('已回复支持主管，关闭订单/WFS只读，审计失败整笔回滚'
   await rejects(() => markPurchaseReplied(ticket.id, supervisor), 409);
   await item.update({ isManuallyClosed: false, fulfillmentParty: 'WFSFulfilled' });
   assert.equal((await detail(ticket.id, {}, users.admin)).item.manualEditable, false);
-  await rejects(() => markPurchaseReplied(ticket.id, users.admin), 403);
-  await item.update({ fulfillmentParty: 'SellerFulfilled' });
+  assert.equal((await detail(ticket.id, {}, users.admin)).editable, true);
   const oldCreate = AuditLog.create;
   try {
     AuditLog.create = async () => {
@@ -1422,8 +1419,8 @@ test('销售阶段互斥切换，详情与列表一致，拒绝越权、无效�
   await item.update({ isManuallyClosed: true });
   assert.equal((await change('售中', version)).status, 409);
   await item.update({ isManuallyClosed: false, fulfillmentParty: 'WFSFulfilled' });
-  assert.equal((await change('售中', version)).status, 403);
-  assert.equal((await detail(ticket.id, {}, users.operator)).saleStage, '售前');
+  assert.equal((await change('售中', version)).status, 200);
+  assert.equal((await detail(ticket.id, {}, users.operator)).saleStage, '售中');
 });
 
 test('销售阶段筛选同步计数，最新回复使用最后一条追加消息的署名和时间', async () => {
@@ -1551,4 +1548,135 @@ test('真实 SSE 连接收到新消息和本账号已读通知，事件到达后
     assert.equal(await nextKind(), kind);
     assert.equal(await counts(), 0);
   });
+});
+
+test('售后结果持久保存并在详情和列表显示，不改变退款金额或销售阶段', async () => {
+  const { item, ticket } = await refundFixture('AFTER-SALE-RESULT');
+  const change = (afterSaleResult, version, headers = sessions.operator) =>
+    fetch(base + '/purchase-after-sales/' + ticket.id + '/after-sale-result', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ afterSaleResult, version }),
+    });
+  const initial = await detail(ticket.id, {}, users.operator);
+  assert.equal(initial.afterSaleResult, null);
+  let version = initial.version;
+  assert.equal((await change('采购需要截图', version, sessions.other)).status, 403);
+  for (const [result, headers] of [
+    ['采购同意售后已退款', sessions.buyer],
+    ['采购同意售后未退款', sessions.operator],
+    ['采购需要截图', sessions.admin],
+  ]) {
+    const response = await change(result, version, headers);
+    assert.equal(response.status, 200);
+    version++;
+    assert.deepEqual(await response.json(), { afterSaleResult: result, version });
+    const current = await detail(ticket.id, {}, users.buyer);
+    assert.equal(current.afterSaleResult, result);
+    assert.equal(current.saleStage, null);
+    assert.equal(current.purchaseRefundAmount, null);
+    assert.equal(current.status, 'open');
+    assert.equal(
+      (await list({ q: 'AFTER-SALE-RESULT' }, users.operator)).rows[0].afterSaleResult,
+      result,
+    );
+  }
+  const auditWhere = { action: 'purchase_after_sale', entityId: String(ticket.id) };
+  const audits = await AuditLog.findAll({ where: auditWhere });
+  assert.equal(audits.filter((a) => a.details?.kind === 'after_sale_result').length, 3);
+  assert.equal((await change('采购需要截图', version - 1)).status, 200);
+  assert.equal(await AuditLog.count({ where: auditWhere }), audits.length);
+  assert.equal((await change('采购同意售后未退款', version - 1)).status, 409);
+  for (const invalid of [null, '', '其他', ['采购需要截图']])
+    assert.equal((await change(invalid, version)).status, 400);
+  await saveRefund(ticket.id, { purchaseRefundAmount: '0', version }, users.operator);
+  version = (await detail(ticket.id, {}, users.operator)).version;
+  await status(ticket.id, { status: 'completed', version }, users.operator);
+  const completed = await detail(ticket.id, {}, users.operator);
+  assert.equal(completed.afterSaleResult, '采购需要截图');
+  await status(ticket.id, { status: 'open', version: completed.version }, users.operator);
+  const reopened = await detail(ticket.id, {}, users.operator);
+  assert.equal(reopened.afterSaleResult, '采购需要截图');
+  await item.update({ isManuallyClosed: true });
+  assert.equal((await change('采购同意售后未退款', reopened.version)).status, 409);
+  await item.update({ isManuallyClosed: false, fulfillmentParty: 'WFSFulfilled' });
+  assert.equal((await change('采购同意售后未退款', reopened.version)).status, 200);
+  assert.equal((await detail(ticket.id, {}, users.operator)).afterSaleResult, '采购同意售后未退款');
+});
+
+test('WFS新工单可完整处理，订单写保护、店铺和角色权限仍有效', async () => {
+  const item = items.wfs;
+  const beforeItem = (await item.reload()).toJSON();
+  const purchase = await Purchase.findOne({ where: { itemId: item.id } });
+  const beforePurchase = purchase.toJSON();
+  await rejects(() => create({ itemId: item.id, ...message() }, users.other), 403);
+  const ticket = await create({ itemId: item.id, ...message('WFS售后') }, users.operator);
+  let d = await detail(ticket.id, {}, users.operator);
+  assert.equal(d.editable, true);
+  assert.equal(d.item.manualEditable, false);
+  assert.equal(
+    (await list({ keyword: item.walmartSku }, users.operator)).rows.find(
+      (row) => row.id === ticket.id,
+    ).editable,
+    true,
+  );
+  await rejects(() => reply(ticket.id, message(), users.other), 403);
+  await rejects(() => markPurchaseReplied(ticket.id, users.operator), 403);
+  await rejects(
+    () => status(ticket.id, { status: 'completed', version: d.version }, users.buyer),
+    400,
+  );
+  await reply(ticket.id, message('WFS回复'), users.buyer);
+  await rejects(
+    () => status(ticket.id, { status: 'completed', version: d.version }, users.buyer),
+    409,
+  );
+  d = await detail(ticket.id, {}, users.operator);
+  await stage(ticket.id, { saleStage: '售后', version: d.version }, users.operator);
+  d = await detail(ticket.id, {}, users.operator);
+  await result(
+    ticket.id,
+    { afterSaleResult: '采购同意售后未退款', version: d.version },
+    users.buyer,
+  );
+  await markSupplierFeedback(ticket.id, users.buyer);
+  await markPurchaseReplied(ticket.id, users.buyer);
+  d = await detail(ticket.id, {}, users.operator);
+  await saveRefund(ticket.id, { purchaseRefundAmount: '0', version: d.version }, users.operator);
+  d = await detail(ticket.id, {}, users.operator);
+  await status(ticket.id, { status: 'completed', version: d.version }, users.operator);
+  await rejects(() => reply(ticket.id, message(), users.buyer), 409);
+  d = await detail(ticket.id, {}, users.operator);
+  await status(ticket.id, { status: 'open', version: d.version }, users.buyer);
+  await reply(ticket.id, message('WFS重新打开继续处理'), users.operator);
+  await rejects(
+    () =>
+      editItem(
+        item.id,
+        { version: item.version, fields: { followupNote: '不能修改订单' } },
+        users.admin,
+      ),
+    403,
+  );
+  assert.deepEqual((await item.reload()).toJSON(), beforeItem);
+  assert.deepEqual((await purchase.reload()).toJSON(), beforePurchase);
+});
+
+test('关闭订单上的WFS工单仅可查看，所有工单修改仍被阻止', async () => {
+  const { item, ticket } = await refundFixture('WFS-CLOSED');
+  await item.update({ fulfillmentParty: 'WFSFulfilled', isManuallyClosed: true });
+  const d = await detail(ticket.id, {}, users.admin);
+  assert.equal(d.editable, false);
+  assert.equal(d.item.manualEditable, false);
+  for (const operation of [
+    () => create({ itemId: item.id, ...message() }, users.admin),
+    () => reply(ticket.id, message(), users.admin),
+    () => status(ticket.id, { status: 'completed', version: d.version }, users.admin),
+    () => stage(ticket.id, { saleStage: '售后', version: d.version }, users.admin),
+    () => result(ticket.id, { afterSaleResult: '采购需要截图', version: d.version }, users.admin),
+    () => saveRefund(ticket.id, { purchaseRefundAmount: '0', version: d.version }, users.admin),
+    () => markSupplierFeedback(ticket.id, users.admin),
+    () => markPurchaseReplied(ticket.id, users.admin),
+  ])
+    await rejects(operation, 409);
 });

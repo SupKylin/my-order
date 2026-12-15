@@ -16,7 +16,6 @@ const orderKeys = [
   'fulfillmentParty',
   'orderAmount',
   'settlementOrderAmount',
-  'settlementExchangeRate',
   'walmartRefundAmount',
   'commissionRate',
   'commissionAmount',

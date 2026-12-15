@@ -13,3 +13,19 @@ export function walmartImage(value) {
     return null;
   }
 }
+
+/** 兼容订单与商品接口的主图字段；每个候选仍须通过官方域名校验。 */
+export function walmartItemImage(item) {
+  if (!item || typeof item !== 'object') return null;
+  const candidates = [
+    item.imageUrl,
+    item.mainImageUrl,
+    item.mainImageURL,
+    item.primaryImageUrl,
+    item.thumbnailUrl,
+    ...(Array.isArray(item.images)
+      ? item.images.map((image) => (typeof image === 'string' ? image : image?.url))
+      : []),
+  ];
+  return candidates.map(walmartImage).find(Boolean) ?? null;
+}

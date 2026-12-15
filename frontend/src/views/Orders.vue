@@ -167,7 +167,7 @@ async function refreshAfterSaleOrder(ticket) {
 }
 function openAfterSale(row) {
   if (row.purchaseAfterSale) return (afterSaleTicketId.value = row.purchaseAfterSale.id);
-  if (!canEditOrder(row)) return ElMessage.warning(orderReadOnlyMessage(row));
+  if (row.isManuallyClosed) return ElMessage.warning(orderReadOnlyMessage(row));
   afterSaleItem.value = row;
 }
 function afterSaleCreated(result) {
