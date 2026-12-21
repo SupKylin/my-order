@@ -99,6 +99,7 @@ const itemFields = [
   'orderAmount',
   'fulfillmentParty',
   'orderId',
+  'isManuallyClosed',
 ];
 function summary(ticket) {
   const value = ticket.toJSON(),
@@ -113,7 +114,7 @@ function summary(ticket) {
       purchase: undefined,
       orderNumber: item.order.orderNumber,
       storeIsThirdParty: Boolean(item.store?.isThirdParty),
-      manualEditable: !isWfsOrder(item),
+      manualEditable: !isWfsOrder(item) && !item.isManuallyClosed,
       ...item.purchase,
       id: item.id,
       purchaseChannel: storedChannels(item.purchase?.purchaseChannel) || [],
@@ -497,26 +498,27 @@ export async function getChannelChange(id, query, user) {
   };
 }
 export async function replyChannelChange(id, input, user) {
-  return db.transaction(async (transaction) => {
-    const { ticket, item } = await lockedTicket(id, user, transaction);
-    const data = await messageInput(input, user, transaction, '变更');
-    const previous = await Record.findOne({
-      where: { ticketId: ticket.id, requestId: data.requestId },
-      transaction,
-    });
-    if (previous) {
-      assert(matchesMessage(previous, user, data), '提交标识已用于其他内容', 409);
-      return { id: previous.id };
-    }
-    assert(ticket.status === 'open', '工单已关闭，请先重新打开再追加记录', 409);
-    const record = await addRecord(ticket, user, { kind: 'message', ...data }, transaction);
-    await queueAfterSaleNotification(ticket, item, record, 'reply', transaction, true);
-    await ticket.update(
-      { lastActivityAt: new Date(), version: ticket.version + 1 },
-      { transaction },
-    );
-    return { id: record.id };
+  return db.transaction((transaction) => replyInTransaction(id, input, user, transaction));
+}
+async function replyInTransaction(id, input, user, transaction, strict = false) {
+  const { ticket, item } = await lockedTicket(id, user, transaction);
+  const data = await messageInput(input, user, transaction, '变更');
+  const previous = await Record.findOne({
+    where: { ticketId: ticket.id, requestId: data.requestId },
+    transaction,
+    // 批量入口已建立事务快照；使用当前读看到并发请求刚提交的幂等记录。
+    lock: transaction.LOCK.UPDATE,
   });
+  if (previous) {
+    assert(matchesMessage(previous, user, data), '提交标识已用于其他内容', 409);
+    return { id: previous.id };
+  }
+  if (strict) checkVersion(ticket, input);
+  assert(ticket.status === 'open', '工单已关闭，请先重新打开再追加记录', 409);
+  const record = await addRecord(ticket, user, { kind: 'message', ...data }, transaction);
+  await queueAfterSaleNotification(ticket, item, record, 'reply', transaction, true);
+  await ticket.update({ lastActivityAt: new Date(), version: ticket.version + 1 }, { transaction });
+  return { id: record.id };
 }
 export async function changeChannelTicketStatus(id, input, user) {
   assert(['open', 'completed'].includes(input?.status), '工单状态无效');
@@ -582,6 +584,19 @@ export async function batchApplyChannelChanges(input, user) {
 export async function batchCloseChannelChanges(input, user) {
   return batchTickets(input, user, (ticket, version, transaction) =>
     changeStatusInTransaction(ticket.id, { version, status: 'completed' }, user, transaction),
+  );
+}
+
+export async function batchReplyChannelChanges(input, user) {
+  requirePermission(user, permission);
+  assert(
+    input?.images == null || (Array.isArray(input.images) && !input.images.length),
+    '批量变更内容仅支持文字',
+  );
+  // 与单条回复复用消息、审计和通知；同一请求标识在各工单内去重，重试不重复发送。
+  await messageInput(input, user, undefined, '变更');
+  return batchTickets(input, user, (ticket, version, transaction) =>
+    replyInTransaction(ticket.id, { ...input, version }, user, transaction, true),
   );
 }
 

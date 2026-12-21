@@ -20,6 +20,7 @@ import StoreOwnerSelect from '../components/home/StoreOwnerSelect.vue';
 import BusinessDatePicker from '../components/BusinessDatePicker.vue';
 import { fmtDate } from '../utils/format';
 import ChannelChangeDrawer from '../components/orders/ChannelChangeDrawer.vue';
+import AfterSaleComposer from '../components/orders/AfterSaleComposer.vue';
 const unread = useTicketUnread();
 const openNext = useUnreadNavigation();
 const route = useRoute(),
@@ -58,6 +59,33 @@ function tickClock() {
     : Date.now();
 }
 const selectable = (row) => row.status === 'open' && canEditOrder(row.item);
+const batchReplyDialog = ref(false),
+  batchReplyBusy = ref(false),
+  replyItems = ref([]);
+function openBatchReply() {
+  if (
+    loading.value ||
+    closeBusy.value ||
+    assignBusy.value ||
+    assignOpening.value ||
+    batchReplyBusy.value
+  )
+    return;
+  if (!selected.value.length || selected.value.length > 500)
+    return ElMessage.warning('请选择 1 至 500 条工单');
+  if (selected.value.some((row) => !selectable(row)))
+    return ElMessage.warning('只能向处理中且订单可操作的工单追加记录');
+  replyItems.value = selected.value.map(({ id, version }) => ({ id, version }));
+  batchReplyDialog.value = true;
+}
+function submitBatchReply(body) {
+  return channelChangesApi.batchReply({ ...body, items: replyItems.value });
+}
+function batchReplySaved() {
+  batchReplyDialog.value = false;
+  clearSelection();
+  load();
+}
 const assignable = (row) => assignmentAllowed.value && selectable(row) && !row.appliedAt;
 function clearSelection() {
   table.value?.clearSelection();
@@ -355,6 +383,18 @@ onBeforeUnmount(() => {
         >
       </h2>
       <div class="actions">
+        <el-button
+          :disabled="
+            !selected.length ||
+            loading ||
+            assignBusy ||
+            assignOpening ||
+            closeBusy ||
+            batchReplyBusy
+          "
+          @click="openBatchReply"
+          >批量填写变更内容</el-button
+        >
         <el-select
           v-model="createdAtOrder"
           aria-label="工单创建时间排序"
@@ -600,6 +640,30 @@ onBeforeUnmount(() => {
     @close="exportDialog = false"
     @export="applyExportSelection"
   />
+  <el-dialog
+    v-model="batchReplyDialog"
+    title="批量填写变更内容"
+    width="min(600px, 94vw)"
+    :close-on-click-modal="false"
+    :close-on-press-escape="!batchReplyBusy"
+    :show-close="!batchReplyBusy"
+    destroy-on-close
+  >
+    <p>
+      向已选
+      {{ replyItems.length }}
+      条工单追加相同文字，保留原记录并发送回复通知。任一工单校验失败则整批不提交。
+    </p>
+    <AfterSaleComposer
+      v-if="batchReplyDialog"
+      text-only
+      subject="变更"
+      label="确认批量追加"
+      :submit="submitBatchReply"
+      @busy="batchReplyBusy = $event"
+      @sent="batchReplySaved"
+    />
+  </el-dialog>
   <ChannelChangeDrawer
     v-if="route.query.ticket"
     :ticket-id="route.query.ticket"

@@ -31,6 +31,7 @@ const draft = reactive({
   saleStage: '',
   supplierFeedback: '',
   purchaseReplied: '',
+  purchaseRefundAmount: '',
   replyDepartment: '',
   replyActorId: null,
   shopNames: [],
@@ -154,14 +155,24 @@ function applyBatchOrderSearch() {
   const numbers = [...new Set(batchOrderDraft.value.trim().split(/\s+/).filter(Boolean))];
   if (numbers.length > 200 || numbers.some((number) => number.length > 191))
     return ElMessage.warning('单次最多查询 200 个订单号，每个订单号最多 191 个字符');
+  if (!validRefundFilter()) return;
   if (datePicker.value && !datePicker.value.validate(draft.dates)) return;
   draft.orderNumbers = numbers.join(' ');
   draft.q = '';
   batchOrderDialog.value = false;
   search();
 }
+function validRefundFilter() {
+  const amount = draft.purchaseRefundAmount.trim();
+  if (amount && !/^\d{1,16}(?:\.\d{1,2})?$/.test(amount)) {
+    ElMessage.warning('采购退款金额须为非负数字，最多16位整数、2位小数');
+    return false;
+  }
+  return true;
+}
 function search() {
   if (loading.value) return;
+  if (!validRefundFilter()) return;
   if (datePicker.value && !datePicker.value.validate(draft.dates)) return;
   clearSelection();
   applied = {
@@ -171,6 +182,7 @@ function search() {
     saleStage: draft.saleStage,
     supplierFeedback: draft.supplierFeedback,
     purchaseReplied: draft.purchaseReplied,
+    purchaseRefundAmount: draft.purchaseRefundAmount.trim(),
     replyDepartment: draft.replyDepartment,
     replyActorId: draft.replyActorId,
     shopNames: [...draft.shopNames],
@@ -191,6 +203,7 @@ function reset() {
     saleStage: '',
     supplierFeedback: '',
     purchaseReplied: '',
+    purchaseRefundAmount: '',
     replyDepartment: '',
     replyActorId: null,
     shopNames: [],
@@ -250,7 +263,7 @@ onBeforeUnmount(() => {
           type="warning"
           size="small"
           class="open-count"
-          title="按已查询的店铺、创建日期、所属账号、关键词、采购渠道、采购状态、销售阶段、最新回复人、最新回复部门、反馈和采购回复筛选统计全部处理中工单，不受售后状态筛选和分页影响"
+          title="按已查询的店铺、创建日期、所属账号、关键词、采购渠道、采购状态、销售阶段、最新回复人、最新回复部门、采购退款金额、反馈和采购回复筛选统计全部处理中工单，不受售后状态筛选和分页影响"
           >处理中 {{ openCount ?? '—' }} 条</el-tag
         >
         <el-tag
@@ -375,6 +388,15 @@ onBeforeUnmount(() => {
         />
         <el-option label="未设置" value="unset" />
       </el-select>
+      <el-input
+        v-model="draft.purchaseRefundAmount"
+        class="refund-amount-filter"
+        clearable
+        inputmode="decimal"
+        placeholder="采购退款金额（精确匹配）"
+        aria-label="采购退款金额筛选"
+        @keyup.enter="search"
+      />
       <el-select v-model="draft.status" clearable placeholder="全部售后状态"
         ><el-option label="处理中" value="open" /><el-option label="售后完毕" value="completed"
       /></el-select>
@@ -675,6 +697,9 @@ h2 {
 .after-sale-filters .el-input {
   width: 360px;
   max-width: 100%;
+}
+.after-sale-filters .refund-amount-filter {
+  width: 240px;
 }
 .after-sale-filters .el-select {
   width: 160px;

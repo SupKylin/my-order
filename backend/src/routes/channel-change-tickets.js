@@ -13,6 +13,7 @@ import {
   applyChannelChange,
   batchApplyChannelChanges,
   batchCloseChannelChanges,
+  batchReplyChannelChanges,
 } from '../services/channel-change-tickets.js';
 
 export function createChannelChangesRouter() {
@@ -40,6 +41,9 @@ export function createChannelChangesRouter() {
   );
   router.post('/batch-close', async (req, res) =>
     res.json(await batchCloseChannelChanges(req.body, req.user)),
+  );
+  router.post('/batch-records', async (req, res) =>
+    res.json(await batchReplyChannelChanges(req.body, req.user)),
   );
   router.get('/options', async (req, res) => res.json(await channelChangeOptions(req.user)));
   router.get('/unread', async (req, res) =>
