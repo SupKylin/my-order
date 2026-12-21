@@ -24,6 +24,7 @@ export const config = {
   trustProxy: process.env.TRUST_PROXY === 'true',
   storage: path.join(backendRoot, 'storage'),
   sessionMs: 7 * 24 * 60 * 60 * 1000,
+  orderIntegrationKeyHash: process.env.ORDER_INTEGRATION_API_KEY_SHA256 || '',
   wecom: {
     webhook: process.env.WECOM_AFTER_SALES_WEBHOOK || '',
     channelChangeWebhook: process.env.WECOM_CHANNEL_CHANGE_WEBHOOK || '',

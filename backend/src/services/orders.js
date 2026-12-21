@@ -581,6 +581,33 @@ export async function listOrders(query, user) {
     })),
   };
 }
+
+/** 机器间同步按必填出单日期范围一次返回全部匹配明细，不做offset分页。 */
+export async function listIntegrationOrders(query) {
+  const now = Date.now();
+  const filters = await applyTrackingFilters(
+    buildFilters(query, now, { role: 'admin' }),
+    query,
+    now,
+  );
+  const result = await OrderItem.findAndCountAll({
+    ...filters,
+    order: [
+      ['orderDate', 'DESC'],
+      ['id', 'DESC'],
+    ],
+    distinct: true,
+    subQuery: false,
+  });
+  return {
+    serverNow: new Date().toISOString(),
+    rows: await withTrackingReview(
+      (await enrichChannelChangeTickets(await enrichSellerRefunds(result.rows))).map(serializeItem),
+      now,
+    ),
+    total: result.count,
+  };
+}
 /** 人工编辑允许显式清空字段，与导入时跳过空白的策略不同。 */
 export async function editItem(id, input, user) {
   const external = user?.role === EXTERNAL_ROLE;

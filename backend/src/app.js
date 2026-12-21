@@ -8,6 +8,7 @@ import { imageDir } from './services/storage.js';
 import { securityHeaders, validateRequestOrigin } from './middleware/security.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { createApiRouter } from './routes/index.js';
+import { createOrderIntegrationRouter } from './routes/order-integration.js';
 
 /** 只负责装配应用，不承载具体业务；测试可创建独立实例而不占用固定端口。 */
 export function createApp() {
@@ -29,6 +30,8 @@ export function createApp() {
     await db.authenticate();
     res.json({ ok: true });
   });
+  // 独立只读边界：API Key 不生成登录会话，也不能用于其他业务接口。
+  app.use('/api/integration', createOrderIntegrationRouter());
   app.use('/api', sessionMiddleware(), validateRequestOrigin, createApiRouter());
   app.use('/api', (req, res) => res.status(404).json({ message: '接口不存在' }));
 
