@@ -18,19 +18,11 @@ const purchaseDiscount = computed(() =>
 <template>
   <section class="profit-details" aria-label="利润核算">
     <h4>利润核算 <small>金额单位：USD</small></h4>
-    <p v-if="row.currency === 'CAD'" class="formula">
-      CAD→USD：{{ row.settlementExchangeRate ?? '结算时自动获取' }}
-      <template v-if="row.settlementRateDate">
-        · {{ row.settlementRateDate }} · {{ row.settlementRateSource }}</template
-      >
-    </p>
+    <p v-if="row.marketplace === 'CA'" class="formula">加拿大站金额按 1 CAD = 1 USD 核算。</p>
     <div class="profit-values">
       <div>
         <label>订单金额（{{ row.currency || 'USD' }}）</label
         ><strong>{{ money(row.orderAmount) }}</strong>
-        <small v-if="row.currency === 'CAD'"
-          >结算 USD：{{ row.settlementOrderAmount ?? '未结算' }}</small
-        >
       </div>
       <div>
         <label>{{ settled ? '店铺佣金（结算时）' : '店铺佣金（当前）' }}</label

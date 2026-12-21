@@ -4,9 +4,10 @@
 
 店铺新建时选择美国站（US/USD）或加拿大站（CA/CAD），创建后不可改站；旧店铺增量迁移默认 US。两站使用同一 Walmart 官方 API 域名和独立站点认证头，加拿大请求添加 `WM_MARKET: ca` 与 `WM_GLOBAL_VERSION: 3.1`。加拿大同步仅查询 SellerFulfilled 与 WFS，3PL 不请求；订单列表按加拿大接口使用的 `orderDate` 降序和较小分页。商品库项目的 `catalog/walmart_client.py`、`catalog/walmart_markets.py` 和 `catalog/store_orders.py` 是适配参考。
 
-订单金额及税费按接口返回保留原始 CAD，筛选、导出和日销售统计显示币种。采购结算成本、佣金、采购退款及争议金额按 USD 管理。加拿大订单首次结算自动取得加拿大央行 `FXCADUSD`（1 CAD 对应 USD），在采购记录保存汇率值、汇率日期、来源和结算时间；金额和佣金、利润统计使用该快照。取消结算再结算会取新报价；历史已结算订单不会随汇率更新而改变。汇率服务失败或报价超过8天时阻止结算，不使用1:1或静默换算。
+加拿大金额按用户指定的内部记账规则 **1 CAD = 1 USD** 处理：订单金额、税费及 Walmart 退款保留数值，统一以 USD 入系统、展示、导出和汇总；采购成本、佣金、采购退款及争议金额继续按 USD 核算。新同步订单的内部币种为 USD，官方订单/退货快照仍保留 CAD 用于接口校验与追溯。旧 CAD 订单读取时使用同一 1:1 口径，无需重新结算；旧 `settlementFx` 历史记录保留但不再参与计算。删除实时汇率请求和界面汇率字段，结算不再依赖加拿大央行服务。佣金率锁定及采购渠道折扣规则不变。本轮本地变更尚未部署。
 
-加拿大站订单和退货读取已按市场适配。店铺概况的在线 SKU 使用 Global `GET /v3/items/count?status=PUBLISHED`，响应字段为 `PUBLISHED`；官方文档标记该计数接口为 Global。月退款从 Global Returns 查询，按退款完成事件核对，金额继续保留 CAD。官方文档将 Payment Statement、Recon/Available Recon Reports 及 Seller Performance API 标为 US only，因此加拿大结算、上期支付保持不可用；不将 USD 报表用于 CA，也不会把缺失报表当成0。加拿大绩效另接 Global `GET /v3/insights/sellerIncentives`，独立展示八项 Pro Seller 计划指标、等级和奖励，按加拿大官方周期显示，不套用美国八项 Seller Performance 口径。缺失指标与接口失败明确区分，详见首页统计文档。
+
+加拿大站订单和退货读取已按市场适配。店铺概况的加拿大在线 SKU 使用商品库同款 Global `GET /v3/items?nextCursor=*&limit=50` 全量分页，按 SKU 去重统计 `publishedStatus=PUBLISHED`；加拿大采集改走商品列表；但用户后续诊断显示 HTTP 400 实际来自 token 请求头校验，资源接口尚未执行，不能据此认定计数端点不可用。订单日期及查询串/不透明游标对齐商品库。月退款从 Global Returns 查询，按退款完成事件核对，原始响应仍按 CAD 校验，展示金额按 1:1 记为 USD。官方文档将 Payment Statement、Recon/Available Recon Reports 及 Seller Performance API 标为 US only，因此加拿大结算、上期支付保持不可用；不将 USD 报表用于 CA，也不会把缺失报表当成0。加拿大绩效另接 Global `GET /v3/insights/sellerIncentives`，独立展示八项 Pro Seller 计划指标、等级和奖励，按加拿大官方周期显示，不套用美国八项 Seller Performance 口径。缺失指标与接口失败明确区分，详见首页统计文档。
 
 店铺管理 → 订单同步 → 启用自动同步。所有店铺从 **2026-10-01 00:00:00 美西标准时间（UTC−8）** 起接收订单，包含当天，即 UTC `2026-10-01T08:00:00Z`；之前的订单不落库、不自动确认。首次拉取从该起点至本轮启动时间，结束时间始终动态取本轮启动时的当前时间。旧店铺起点不同的，在下次同步持有店铺锁后重置扫描游标和核对时间。暂停后恢复保留进度。只读预览也限制在该日期之后，已有历史数据不删除。
 
@@ -107,3 +108,13 @@ npm run build
 - 本地用MYZ-L-104只读查询取得25个退货单，随后仅在本地补拉并关联14条符合范围的已退款商品明细。该店本地自动同步保持关闭；服务器未发布。接口样本验证不能保证没有退货记录的所有退款场景都被此接口覆盖。
 
 官方参考：[Returns接口](https://developer.walmart.com/us-marketplace/reference/getreturns)、[退货单及退款明细字段](https://developer.walmart.com/us-marketplace/docs/retrieve-return-orders)。
+
+## 订单商品图片（2026-12-14）
+
+用户确认 MYZ-12-CA 订单已入库，本轮撤销缺单诊断脚本，不新增补单入口。图片沿用原订单同步、预览及列表字段：优先读取订单行的 `imageUrl`，其次 `mainImageUrl`、`mainImageURL`、`primaryImageUrl`、`thumbnailUrl` 和 `images`（字符串或 `{url}` 列表）；无有效图片时从同店铺同 SKU 的 `GET /v3/items/{sku}?productIdType=SKU` 商品记录读取相同候选字段。继续仅接受 HTTPS Walmart 官方图片域名，不按标题或同组变体猜图。
+
+商品图片与规格一起缓存 24 小时，快照保存 `catalogImageVersion: 1` 和 `catalogImageUrl`。旧版只有规格的快照重新查询一次；成功但无图的响应也缓存，避免每轮重复调用。订单行图片与商品缓存分开，避免将某个订单的图片借给另一个订单。接口失败不刷新缓存有效期；后续订单响应省略图、商品接口失败或没有有效图片时保留已有官方图。既有人工上传图片不覆盖，手动关闭订单继续只更新平台状态。
+
+无需新增表或列。发布后在店铺管理对 MYZ-12-CA 点击原有“立即同步”，或等原自动任务；本轮正常范围内已有订单会按原记录补图，不新增重复订单、不改人工采购信息。超出 48 小时/每日 7 天回查范围的终态历史单不会因此强制重拉，人工关闭订单不补图。实际能否取得图片仍取决于官方响应，本地未验证线上账号图片数据。
+
+验证：23 项美加单元测试、8 项隔离 MySQL 同步回归通过，覆盖候选字段、同 SKU 匹配、URL 校验、已有订单补图、旧缓存失效、有效缓存复用、成功无图缓存、失败保留图片、人工图/关闭订单保护，以及原去重、事务、确认与采购信息保留。

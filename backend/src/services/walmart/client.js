@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { AppError, assert } from '../../errors.js';
 import { walmartFetch } from './transport.js';
 import { config } from '../../config.js';
+import { apiErrorDetails } from './api-error.js';
 
 const origin = 'https://marketplace.walmartapis.com';
 
@@ -53,9 +54,30 @@ export class WalmartClient {
       throw new AppError(502, `Walmart 网络超时或连接失败（请求 ${correlationId}）`);
     }
     if (!response.ok) {
+      let detail = '';
+      let authorizationRejected = false;
+      try {
+        const errorBody = await response.json();
+        const entries = errorBody?.error || errorBody?.errors?.error || errorBody?.errors;
+        authorizationRejected =
+          url.pathname === '/v3/token' &&
+          Array.isArray(entries) &&
+          entries.some(
+            (entry) =>
+              entry?.code === 'INVALID_REQUEST_HEADER.GMP_GATEWAY_API' &&
+              entry?.field === 'Authorization',
+          );
+        detail = apiErrorDetails(errorBody, [
+          token,
+          this.basic,
+          ...Buffer.from(this.basic, 'base64').toString().split(':'),
+        ]);
+      } catch {
+        /* 非 JSON 错误仍保留 HTTP 状态和请求编号。 */
+      }
       const error = new AppError(
         502,
-        `Walmart 接口 HTTP ${response.status}（请求 ${correlationId}）`,
+        `${authorizationRejected ? 'Walmart 店铺令牌认证被拒绝，请核对同一组原始 Client ID 和 Client Secret；' : ''}Walmart 接口 HTTP ${response.status}${detail ? `：${detail}` : ''}（请求 ${correlationId}）`,
       );
       error.apiStatus = response.status;
       const seconds = Number(response.headers.get('retry-after'));
@@ -111,12 +133,16 @@ export class WalmartClient {
   }
 
   async *orders(start, end) {
+    const dateText = (value) => {
+      const iso = new Date(value).toISOString();
+      return this.marketplace === 'CA' ? iso.replace(/\.\d{3}Z$/, 'Z') : iso;
+    };
     for (const shipNodeType of this.marketplace === 'CA'
       ? ['SellerFulfilled', 'WFSFulfilled']
       : ['SellerFulfilled', 'WFSFulfilled', '3PLFulfilled']) {
       const params = new URLSearchParams({
-        createdStartDate: new Date(start).toISOString(),
-        createdEndDate: new Date(end).toISOString(),
+        createdStartDate: dateText(start),
+        createdEndDate: dateText(end),
         limit: this.marketplace === 'CA' ? '25' : '200',
         productInfo: 'true',
         ...(this.marketplace === 'CA'
@@ -153,15 +179,24 @@ export class WalmartClient {
           path = null;
           continue;
         }
-        const next = new URL(
+        assert(typeof cursor === 'string', 'Walmart 分页游标格式无效', 502);
+        const fields = new URLSearchParams(cursor.replace(/^\?/, ''));
+        const queryCursor =
           this.marketplace === 'CA' &&
-            !cursor.startsWith('?') &&
-            !cursor.startsWith('/') &&
-            !/^https?:/i.test(cursor)
-            ? `/v3/orders?${new URLSearchParams({ cursor })}`
-            : cursor.startsWith('?')
-              ? `/v3/orders${cursor}`
-              : cursor,
+          !cursor.startsWith('/') &&
+          !/^https?:/i.test(cursor) &&
+          (cursor.startsWith('?') || fields.has('cursor') || fields.has('offset'));
+        const next = new URL(
+          queryCursor
+            ? `/v3/orders?${fields}`
+            : this.marketplace === 'CA' &&
+                !cursor.startsWith('?') &&
+                !cursor.startsWith('/') &&
+                !/^https?:/i.test(cursor)
+              ? `/v3/orders?${new URLSearchParams({ cursor })}`
+              : cursor.startsWith('?')
+                ? `/v3/orders${cursor}`
+                : cursor,
           `${origin}/v3/orders`,
         );
         assert(

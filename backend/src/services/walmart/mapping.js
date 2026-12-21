@@ -1,7 +1,7 @@
 import { walmartMarket, marketCurrency } from '../../lib/walmart-market.js';
 import { createHash } from 'node:crypto';
 import { assert } from '../../errors.js';
-import { walmartImage } from '../../lib/product-image.js';
+import { walmartItemImage } from '../../lib/product-image.js';
 import { hasCancellationIntent } from '../../lib/cancellation-intent.js';
 
 export const lineStatuses = (line) =>
@@ -132,6 +132,10 @@ export function mapOrderLine(store, order, line, catalog) {
   );
   assert(typeof line.lineNumber === 'string' && line.lineNumber, '缺少 Walmart 商品行号');
   assert(typeof line.item?.sku === 'string' && line.item.sku, '缺少 Walmart SKU');
+  // 商品查询必须匹配同一 SKU，不借用同组其他变体或其他订单行的图片。
+  const catalogImageUrl =
+    catalog?.item?.sku === line.item.sku ? walmartItemImage(catalog.item) : null;
+  const imageUrl = walmartItemImage(line.item) ?? catalogImageUrl;
   const address = order.shippingInfo?.postalAddress ?? {};
   const charges = line.charges?.charge ?? [];
   assert(
@@ -159,7 +163,7 @@ export function mapOrderLine(store, order, line, catalog) {
     phone: order.shippingInfo?.phone,
     platformOrderStatus: platformStatusText(lineStatuses(line)),
     fulfillmentParty: order.shipNode?.type,
-    currency: marketCurrency(store),
+    currency: 'USD',
     orderAmount: orderLineAmount(line, marketCurrency(store)),
     tax: sumAmounts(
       charges.filter((c) => c.tax?.taxAmount?.amount != null).map((c) => c.tax.taxAmount.amount),
@@ -184,7 +188,7 @@ export function mapOrderLine(store, order, line, catalog) {
         ),
       ),
       ...productSpecification,
-      productImage: walmartImage(line.item.imageUrl),
+      productImage: imageUrl,
       // 官方收件地址明确不含地址二时清除旧房号，避免风险匹配沿用过期地址。
       ...(order.shippingInfo?.postalAddress ? { address2: address.address2 || null } : {}),
     },
@@ -202,7 +206,9 @@ export function mapOrderLine(store, order, line, catalog) {
       orderDate: order.orderDate,
       estimatedShipDate: order.shippingInfo?.estimatedShipDate,
       estimatedDeliveryDate: order.shippingInfo?.estimatedDeliveryDate,
-      imageUrl: walmartImage(line.item.imageUrl),
+      imageUrl,
+      catalogImageVersion: catalog?.item?.sku === line.item.sku ? 1 : null,
+      catalogImageUrl,
       variantGroupId: catalog?.item?.variantGroupId ?? null,
       attributes: catalog?.item?.variantGroupInfo?.groupingAttributes ?? [],
       variantFetchedAt: catalog?.fetchedAt ?? null,

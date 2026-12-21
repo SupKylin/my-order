@@ -16,9 +16,6 @@ const platformReadOnly = (field) =>
 const derivedPurchaseFields = new Set(['purchaseLimit', 'priceFactor']);
 const financeKeys = new Set([
   'settlementOrderAmount',
-  'settlementExchangeRate',
-  'settlementRateDate',
-  'settlementRateSource',
   'commissionRate',
   'commissionAmount',
   'purchaseDiscount',
@@ -115,7 +112,7 @@ const sections = [
   {
     key: 'finance',
     label: '利润核算',
-    note: '结算、采购成本及采购退款使用 USD；Walmart退款保留订单原币',
+    note: '金额统一使用 USD；加拿大 CAD 按 1:1 计入',
   },
 ];
 const sectionFields = (key) =>

@@ -24,8 +24,9 @@ const detail = ref(null),
   composerBusy = ref(false),
   olderLoading = ref(false),
   feedbackBusy = ref(false),
-  stageBusy = ref(false);
-const markingBusy = computed(() => feedbackBusy.value || stageBusy.value);
+  stageBusy = ref(false),
+  resultBusy = ref(false);
+const markingBusy = computed(() => feedbackBusy.value || stageBusy.value || resultBusy.value);
 const recordsBox = ref(null),
   detailFailed = ref(false);
 const openNext = useUnreadNavigation();
@@ -180,7 +181,7 @@ async function markFeedback(replied = false) {
     !ticket ||
     !canFeedback.value ||
     ticket[replied ? 'purchaseReplied' : 'supplierFeedback'] ||
-    !ticket.item.manualEditable ||
+    !ticket.editable ||
     markingBusy.value ||
     statusBusy.value ||
     composerBusy.value ||
@@ -204,7 +205,7 @@ async function markFeedback(replied = false) {
 }
 async function changeStage(saleStage) {
   const ticket = detail.value;
-  if (!ticket?.item.manualEditable || saleStage === ticket.saleStage || markingBusy.value) return;
+  if (!ticket?.editable || saleStage === ticket.saleStage || markingBusy.value) return;
   stageBusy.value = true;
   try {
     const result = await afterSalesApi.saleStage(ticket.id, { saleStage, version: ticket.version });
@@ -216,6 +217,25 @@ async function changeStage(saleStage) {
       await loadDetail(ticket.id);
   } finally {
     stageBusy.value = false;
+  }
+}
+async function changeResult(afterSaleResult) {
+  const ticket = detail.value;
+  if (!ticket?.editable || afterSaleResult === ticket.afterSaleResult || markingBusy.value) return;
+  resultBusy.value = true;
+  try {
+    const result = await afterSalesApi.afterSaleResult(ticket.id, {
+      afterSaleResult,
+      version: ticket.version,
+    });
+    if (detail.value?.id === ticket.id) detail.value.afterSaleResult = result.afterSaleResult;
+    emit('changed');
+    if (detail.value?.id === ticket.id) await loadDetail(ticket.id);
+  } catch (error) {
+    if (error?.response?.status === 409 && detail.value?.id === ticket.id)
+      await loadDetail(ticket.id);
+  } finally {
+    resultBusy.value = false;
   }
 }
 async function changeStatus() {
@@ -331,7 +351,7 @@ onBeforeUnmount(() => {
               <dt>销售阶段</dt>
               <dd>
                 <el-radio-group
-                  v-if="detail.item.manualEditable"
+                  v-if="detail.editable"
                   :model-value="detail.saleStage"
                   aria-label="销售阶段"
                   size="large"
@@ -351,10 +371,34 @@ onBeforeUnmount(() => {
                 <template v-else>{{ detail.saleStage || '未设置' }}</template>
               </dd>
             </div>
+            <div class="ticket-result">
+              <dt>售后结果</dt>
+              <dd>
+                <el-select
+                  v-if="detail.editable"
+                  :model-value="detail.afterSaleResult"
+                  placeholder="未设置"
+                  aria-label="售后结果"
+                  size="large"
+                  :disabled="
+                    markingBusy || detailLoading || statusBusy || composerBusy || refundBusy
+                  "
+                  @change="changeResult"
+                >
+                  <el-option
+                    v-for="result in ['采购同意售后已退款', '采购同意售后未退款', '采购需要截图']"
+                    :key="result"
+                    :label="result"
+                    :value="result"
+                  />
+                </el-select>
+                <template v-else>{{ detail.afterSaleResult || '未设置' }}</template>
+              </dd>
+            </div>
           </dl>
           <div class="ticket-refund">
             <label for="purchase-refund-amount">采购退款金额</label>
-            <template v-if="detail.status === 'open' && detail.item.manualEditable">
+            <template v-if="detail.status === 'open' && detail.editable">
               <el-input
                 id="purchase-refund-amount"
                 v-model="refundDraft"
@@ -394,7 +438,7 @@ onBeforeUnmount(() => {
               detail.status === 'open' ? '处理中' : '售后完毕'
             }}</el-tag
             ><AfterSaleWait :ticket="detail" :now="waitingNow" /><el-button
-              v-if="canFeedback && detail.item.manualEditable"
+              v-if="canFeedback && detail.editable"
               type="primary"
               plain
               :loading="feedbackBusy"
@@ -410,7 +454,7 @@ onBeforeUnmount(() => {
               >已反馈</el-button
             >
             <el-button
-              v-if="canFeedback && detail.item.manualEditable"
+              v-if="canFeedback && detail.editable"
               type="primary"
               plain
               :loading="feedbackBusy"
@@ -451,7 +495,7 @@ onBeforeUnmount(() => {
                 unread.count('purchase-after-sales', detail.id) ? '查看新消息' : '刷新记录'
               }}</el-button
             ><el-button
-              v-if="detail.item.manualEditable"
+              v-if="detail.editable"
               type="primary"
               :loading="statusBusy"
               :disabled="composerBusy || detailLoading || refundBusy || markingBusy"
@@ -517,10 +561,10 @@ onBeforeUnmount(() => {
         </div>
         <div class="ticket-compose">
           <el-alert
-            v-if="detail.status !== 'open' || !detail.item.manualEditable"
+            v-if="detail.status !== 'open' || !detail.editable"
             :title="
-              !detail.item.manualEditable
-                ? 'WFS订单只读，保留已有售后记录'
+              !detail.editable
+                ? '订单已关闭，重新打开订单后可继续处理售后'
                 : '售后已完毕。如需继续沟通，请先重新打开工单。'
             "
             type="info"
@@ -535,7 +579,7 @@ onBeforeUnmount(() => {
               refundBusy ||
               detailLoading ||
               detail.status !== 'open' ||
-              !detail.item.manualEditable
+              !detail.editable
             "
             @busy="composerBusy = $event"
             @sent="sent"
@@ -571,11 +615,19 @@ onBeforeUnmount(() => {
   min-width: 0;
   gap: 8px;
 }
-.ticket-procurement > .ticket-stage {
-  flex-basis: 100%;
+.ticket-procurement > .ticket-stage,
+.ticket-procurement > .ticket-result {
+  flex-basis: 320px;
   flex-wrap: wrap;
   align-items: center;
   font-size: 16px;
+}
+.ticket-result dd {
+  flex: 1;
+}
+.ticket-result .el-select {
+  width: 100%;
+  min-width: 210px;
 }
 .ticket-stage :deep(.el-radio-button__inner) {
   display: inline-flex;

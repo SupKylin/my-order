@@ -73,7 +73,13 @@
 
 2026-12-11 官方文档核实：[SKU 状态计数（Global）](https://developer.walmart.com/global-marketplace/reference/getcountbystatus)、[付款报表（US only）](https://developer.walmart.com/global-marketplace/reference/getpartnerstatement-1)、[Recon（US only）](https://developer.walmart.com/global-marketplace/docs/recon-report)、[Seller Performance API（US only）](https://developer.walmart.com/global-marketplace/docs/seller-performance-api-endpoints)。请求头枚举包含 `ca` 不代表每个端点均支持加拿大，须以端点的 Market availability 为准。本次未完成真实加拿大账号联调，本地 MySQL 连接被拒绝；模拟测试不能证明店铺实际权限和响应。
 
-全部使用已有店铺密钥和服务端 Walmart 客户端，只调用只读接口，不调用确认订单或修改商品接口。加拿大站在线 SKU 使用 Global 状态计数接口，退款按 Walmart Canada 创建时间查询并单独覆盖 WFS；加拿大财务报表仍无已核实的等效接口；加拿大绩效改用下述独立 Pro Seller 数据源。
+全部使用已有店铺密钥和服务端 Walmart 客户端，只调用只读接口，不调用确认订单或修改商品接口。加拿大站在线 SKU 使用与商品库一致的 Global 商品列表分页接口，退款按 Walmart Canada 创建时间查询并单独覆盖 WFS；加拿大财务报表仍无已核实的等效接口；加拿大绩效改用下述独立 Pro Seller 数据源。
+
+### 加拿大在线 SKU 与订单兼容修复（本地待发布）
+
+2026-12-11 用户页面显示 SKU HTTP 400；后续诊断确认实际失败于 `/v3/token`，错误 `INVALID_REQUEST_HEADER.GMP_GATEWAY_API`，资源接口尚未调用，不能据此认定计数端点不可用。以下商品列表兼容改动并不解决 token 请求头拒绝。加拿大在线 SKU 改为 `GET /v3/items?nextCursor=*&limit=50`，沿用商品库实现，分页按 SKU 去重后只统计 `publishedStatus=PUBLISHED`，不将 `totalItems` 当在线数量。重复滚动游标有新 SKU 时继续；总数变化、分页提前结束、缺少发布状态或无新数据则失败并保留历史值。仅缓存数量，不保存商品原文；最多 2000 页。加拿大快照版本 `global-performance-items-v2`，旧结果上线后重新采集；美国仍用状态计数。
+
+加拿大订单查询对齐商品库的秒级 UTC 时间格式；支持 `?cursor=...`、`cursor=...&offset=...` 以及不透明游标，始终保留原日期/履约渠道。HTTP 错误只附加官方错误码和已知参数名，不保存响应描述、凭据或原始错误正文。62 项相关离线测试通过；真实店铺已运行 `releases/check-canada-api.sh`，确认 token 请求失败；进一步诊断显示市场头正确，`error.field=Authorization` / `Incorrect Authorization header`；应先核对店铺绑定的同一组原始 ID/Secret，再验证资源接口。新错误提示明确令牌认证失败，尚未部署，不声称资源接口已验证。
 
 ### 加拿大 Pro Seller 适配（本地待发布）
 
@@ -94,7 +100,7 @@
 
 核验来源：[Global Pro Seller API](https://developer.walmart.com/global-marketplace/reference/getsellerincentivesinfo)、[接口指南](https://developer.walmart.com/global-marketplace/docs/get-sellers-pro-seller-tier-status-and-reward-details)、[加拿大 Pro Seller 规则（2026-10-20 更新）](https://marketplacelearn.walmart.com/ca/guides/pro-seller-overview?locale=en-CA)、[官方市场映射说明](https://developer.walmart.com/ca-marketplace/docs/market-specific-to-global-api-mapping)。文档存在版本差异：API 介绍仍称加拿大单一等级，而最新加拿大业务页已列多等级；`criteriaMetadata` 父节点与子字段市场标注也不一致。因此解析实际返回字段，不假定 CA 一定返回全部八项，不将示例当成真实账号联调结果。
 
-加拿大待结算金额、上期支付和财务净退款仍不可用；Pro Seller 的奖励字段不是结算金额。CAD 订单金额及 USD 采购结算汇率快照规则不变。本地 59 项相关模拟测试和前端构建已通过；真实加拿大账号响应尚未联调。
+加拿大待结算金额、上期支付和财务净退款仍不可用；Pro Seller 的奖励字段不是结算金额。加拿大金额按 1 CAD = 1 USD 统一展示和计算，订单、日销售、月退款、利润汇总不使用旧汇率快照；原始接口响应仍按 CAD 校验。本地 59 项相关模拟测试和前端构建已通过；真实加拿大账号响应尚未联调。
 
 ### 美国 Seller Performance 和财务接口
 

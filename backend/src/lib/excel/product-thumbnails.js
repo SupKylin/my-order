@@ -1,5 +1,5 @@
 import { walmartImage } from '../product-image.js';
-import { thumbnailCache, thumbnailWorkers } from './thumbnail-cache.js';
+import { thumbnailCache, thumbnailWorkers, reportImageIssue } from './thumbnail-cache.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -38,7 +38,10 @@ export function createProductThumbnails(workbook, cache = thumbnailCache) {
           try {
             const filename = path.basename(source);
             buffer = await fs.readFile(path.join(config.storage, 'images', filename));
-          } catch { buffer = null; }
+          } catch (error) {
+            reportImageIssue('local-read', source, error);
+            buffer = null;
+          }
         }
         if (buffer) {
           try {
@@ -46,8 +49,16 @@ export function createProductThumbnails(workbook, cache = thumbnailCache) {
             const { format } = await image.metadata();
             // WPS 单元格图片对 WebP 支持不稳定，转为 PNG 只做无损格式转换，不缩放像素。
             if (format === 'webp') buffer = await image.png().toBuffer();
-          } catch { buffer = null; }
+          } catch (error) {
+            reportImageIssue('image-decode', source, error);
+            buffer = null;
+          }
         }
+        if (!buffer && url && cache.getCachedThumbnail) {
+          buffer = await cache.getCachedThumbnail(url);
+          if (buffer) reportImageIssue('fallback-thumbnail', url);
+        }
+        if (!buffer && url) reportImageIssue('image-unavailable', url);
         images.set(source, buffer);
         onProgress(++completed, pending.length);
       });
@@ -56,7 +67,9 @@ export function createProductThumbnails(workbook, cache = thumbnailCache) {
       const list = imageValues(values);
       if (!list.length) return;
       const cell = row.getCell(column);
-      const available = list.map((source) => ({ source, buffer: images.get(source), url: walmartImage(source) })).filter((entry) => entry.buffer);
+      const available = list
+        .map((source) => ({ source, buffer: images.get(source), url: walmartImage(source) }))
+        .filter((entry) => entry.buffer);
       if (!available.length) {
         const url = walmartImage(list[0]);
         if (url) cell.value = { text: '图片加载失败，点击查看原图', hyperlink: url };
@@ -67,7 +80,12 @@ export function createProductThumbnails(workbook, cache = thumbnailCache) {
       cell.note = list.join('\n');
       row.height = Math.max(row.height || 15, 140);
       const entry = available[0];
-      embedded.push({ row: row.number, column, url: entry.url || entry.source, buffer: entry.buffer });
+      embedded.push({
+        row: row.number,
+        column,
+        url: entry.url || entry.source,
+        buffer: entry.buffer,
+      });
     },
     embedded,
   };

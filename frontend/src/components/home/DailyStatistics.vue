@@ -114,7 +114,7 @@ onMounted(() => {
         @change="load"
       >
         <el-option label="美国站（USD）" value="US" /><el-option
-          label="加拿大站（CAD）"
+          label="加拿大站（按 USD 1:1 核算）"
           value="CA"
         />
       </el-select>

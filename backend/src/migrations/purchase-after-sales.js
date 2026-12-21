@@ -1,5 +1,5 @@
 import { migrateTicketReadPositions } from '../services/ticket-unread.js';
-import { AFTER_SALE_STAGES } from '../fields.js';
+import { AFTER_SALE_STAGES, AFTER_SALE_RESULTS } from '../fields.js';
 import { DataTypes } from 'sequelize';
 import {
   db,
@@ -17,6 +17,7 @@ export async function migratePurchaseAfterSales() {
   const ticketColumns = await query.describeTable('purchase_after_sales');
   for (const [key, type] of Object.entries({
     saleStage: DataTypes.ENUM(...AFTER_SALE_STAGES),
+    afterSaleResult: DataTypes.ENUM(...AFTER_SALE_RESULTS),
     supplierFeedbackAt: DataTypes.DATE(3),
     supplierFeedbackBy: DataTypes.INTEGER.UNSIGNED,
     supplierFeedbackName: DataTypes.STRING(100),

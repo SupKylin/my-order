@@ -7,4 +7,9 @@ export function walmartMarket(store = {}) {
   return market;
 }
 export const marketCurrency = (store) => (walmartMarket(store) === 'CA' ? 'CAD' : 'USD');
-export const itemCurrency = (row) => row.currency || row.walmart?.currency || 'USD';
+// 官方币种用于接口校验/退款解析；加拿大原值按 1:1 作为 USD 进入内部核算。
+export const itemCurrency = (row) =>
+  row.walmart?.currency ||
+  (row.walmart?.marketplace === 'CA' || row.store?.marketplace === 'CA' ? 'CAD' : row.currency) ||
+  'USD';
+export const accountingCurrency = (currency) => (currency === 'CAD' ? 'USD' : currency);

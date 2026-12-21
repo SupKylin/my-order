@@ -126,7 +126,7 @@ async function unbind(row) {
 
     <el-table-column label="站点 / 币种" min-width="160">
       <template #default="{ row }">{{
-        row.marketplace === 'CA' ? '加拿大站 · CAD' : '美国站 · USD'
+        row.marketplace === 'CA' ? '加拿大站 · USD（1:1）' : '美国站 · USD'
       }}</template>
     </el-table-column>
     <el-table-column label="Walmart 店铺名" prop="walmartStoreName" min-width="220">
@@ -176,11 +176,7 @@ async function unbind(row) {
         <el-button link type="primary" :loading="opening" @click="edit(row)">编辑</el-button>
         <el-button link type="primary" @click="operatorsStore = row">分配运营</el-button>
         <el-button link type="primary" @click="syncingStore = row">订单同步</el-button>
-        <el-button
-          v-if="row.clientId || row.clientSecret"
-          link
-          type="danger"
-          @click="unbind(row)"
+        <el-button v-if="row.clientId || row.clientSecret" link type="danger" @click="unbind(row)"
           >解绑 API</el-button
         >
       </template>
@@ -220,12 +216,12 @@ async function unbind(row) {
           aria-label="Walmart 站点"
         >
           <el-option label="美国站（USD）" value="US" />
-          <el-option label="加拿大站（CAD）" value="CA" />
+          <el-option label="加拿大站（按 USD 1:1 核算）" value="CA" />
         </el-select>
         <div class="muted" style="margin-top: 8px; width: 100%">
           {{
             form.marketplace === 'CA'
-              ? '订单保留 CAD 原币；结算自动获取 CAD→USD 汇率并固定保存。'
+              ? 'CAD 金额按 1:1 作为 USD 进入系统，不获取实时汇率。'
               : '订单及结算使用 USD。'
           }}
           已保存店铺的站点不可更改。

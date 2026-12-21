@@ -889,3 +889,124 @@ test('多件资助商品历史修复与再次同步保持原单价乘数量', as
   assert.equal(Number(item.orderAmount), 181.54);
   assert.equal((await repairOrderIncentives(store, raw, { apply: true }))[0].status, 'unchanged');
 });
+
+test('加拿大原同步为已有订单补图，更新旧缓存并跨轮复用，缺图或接口失败不擦除图片', async () => {
+  const ca = await Store.create({
+    systemStoreName: 'CA-IMAGE',
+    walmartStoreName: 'CA-IMAGE',
+    marketplace: 'CA',
+    clientId: 'test',
+    clientSecret: 'test',
+  });
+  const raw = sample('Acknowledged', 'CA-IMAGE-PO', 'CA-IMAGE-ORDER');
+  raw.orderDate = Date.now() - 86400000;
+  const url = 'https://i5.walmartimages.com/ca-main.jpeg';
+  const secondUrl = 'https://i5.walmartimages.com/ca-updated.jpeg';
+  await persistOrder(ca, raw, catalog, actor);
+  const item = await OrderItem.findOne({ where: { shopName: ca.systemStoreName } });
+  const legacy = { ...item.walmart, variantFetchedAt: new Date().toISOString() };
+  delete legacy.catalogImageVersion;
+  delete legacy.catalogImageUrl;
+  await item.update({ walmart: legacy });
+  const purchase = await Purchase.findOne({ where: { itemId: item.id } });
+  await purchase.update({ followupNote: '人工采购信息', purchaseAmount: '12.34' });
+  let itemCalls = 0;
+  let product = { sku: 'SKU-A', mainImageUrl: url };
+  let fail = false;
+  const options = {
+    clientFactory: () => ({
+      async *orders() {
+        yield structuredClone(raw);
+      },
+      async order() {
+        return structuredClone(raw);
+      },
+      async item(sku) {
+        itemCalls++;
+        assert.equal(sku, 'SKU-A');
+        if (fail) throw new Error('商品接口暂不可用');
+        return product;
+      },
+      async acknowledge() {
+        assert.fail('已确认订单不应再次确认');
+      },
+    }),
+  };
+  await configureSync(ca.id, true, actor);
+  const sync = async () => {
+    await startSync(ca.id, options);
+    await drainSyncTasks();
+    const state = await WalmartSync.findByPk(ca.id);
+    assert.equal(state.result.added, 0);
+    assert.equal(state.result.failed, 0);
+    await item.reload();
+  };
+  const expire = () =>
+    item.update({
+      walmart: {
+        ...item.walmart,
+        variantFetchedAt: new Date(Date.now() - CATALOG_TTL_MS - 1).toISOString(),
+      },
+    });
+  await sync();
+  assert.equal(itemCalls, 1, '旧的规格缓存不能阻止补图');
+  assert.equal(item.productImage, url);
+  assert.equal(item.walmart.catalogImageUrl, url);
+  assert.equal(item.walmart.catalogImageVersion, 1);
+  await sync();
+  assert.equal(itemCalls, 1, '有效缓存包含图片，无须再请求');
+  assert.equal(item.productImage, url);
+  await expire();
+  fail = true;
+  await sync();
+  assert.equal(item.productImage, url);
+  assert.equal(item.walmart.imageUrl, url);
+  assert.equal(item.walmart.variantError, '商品接口暂不可用');
+  fail = false;
+  product = { sku: 'SKU-A' };
+  await sync();
+  assert.equal(item.productImage, url, '成功但未返回图片也保留旧图');
+  const callsWithoutImage = itemCalls;
+  await sync();
+  assert.equal(itemCalls, callsWithoutImage, '明确无图的响应同样缓存，避免反复请求');
+  await expire();
+  product = { sku: 'SKU-A', images: [{ url: secondUrl }] };
+  await sync();
+  assert.equal(item.productImage, secondUrl);
+  assert.equal((await purchase.reload()).followupNote, '人工采购信息');
+  assert.equal(Number(purchase.purchaseAmount), 12.34);
+  assert.equal(await OrderItem.count({ where: { shopName: ca.systemStoreName } }), 1);
+  await item.update({ productImage: '/uploads/images/manual.png' });
+  await sync();
+  assert.equal(item.productImage, '/uploads/images/manual.png');
+  await item.update({ productImage: null, isManuallyClosed: true });
+  await sync();
+  assert.equal(item.productImage, null, '人工关闭订单仍按原规则保持冻结');
+});
+
+test('商品图片缓存不跨店铺、SKU，也不借用同 SKU 另一订单的订单行图片', async () => {
+  const { readCatalogCache } = await import('../src/services/walmart/catalog-cache.js');
+  const raw = sample('Acknowledged', 'IMAGE-CACHE-PO', 'IMAGE-CACHE-ORDER');
+  raw.orderLines.orderLine[0].item.imageUrl = 'https://i5.walmartimages.com/order-only.jpeg';
+  const localCatalog = new Map([
+    [
+      'SKU-A',
+      {
+        item: { sku: 'SKU-A' },
+        fetchedAt: new Date().toISOString(),
+      },
+    ],
+  ]);
+  await persistOrder(store, raw, localCatalog, actor);
+  const cache = await readCatalogCache(store, 'SKU-A');
+  assert.ok(cache);
+  assert.equal(cache.item.imageUrl, null);
+  assert.equal(
+    await readCatalogCache(
+      { id: store.id + 100000, systemStoreName: store.systemStoreName },
+      'SKU-A',
+    ),
+    null,
+  );
+  assert.equal(await readCatalogCache(store, 'ANOTHER-SKU'), null);
+});

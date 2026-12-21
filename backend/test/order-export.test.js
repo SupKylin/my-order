@@ -59,6 +59,7 @@ test('订单导出嵌入官方图片缩略图，相同图片仅下载一次，�
   const cache = createThumbnailCache({
     directory,
     originalDirectory: path.join(directory, 'originals'),
+    sleep: async () => {},
   });
   const originals = { count: OrderItem.count, findAll: OrderItem.findAll, fetch: globalThis.fetch };
   const url = 'https://i5.walmartimages.com/product.png';
@@ -128,7 +129,7 @@ test('订单导出嵌入官方图片缩略图，相同图片仅下载一次，�
     assert.equal(metadata.height, 80);
     assert.equal(sheet.getCell(4, column).value.hyperlink, failedUrl);
     assert.equal(sheet.getCell(5, column).value ?? '', '');
-    assert.deepEqual(calls.sort(), [url, failedUrl].sort());
+    assert.deepEqual(calls.sort(), [url, failedUrl, failedUrl, failedUrl].sort());
     assert.ok(progress.some((state) => state.stage === 'images' && state.completedImages === 2));
     assert.equal(progress.at(-1).stage, 'done');
   } finally {
@@ -545,4 +546,56 @@ test('采购模板下拉复用当前启用选项，支持长名称及逗号，�
     OrderItem.findAll = originals.findAll;
     DictionaryOption.findAll = originals.options;
   }
+});
+
+test('原图三次失败后嵌入同URL缓存缩略图，保持DISPIMG格式及原图链接批注', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'export-fallback-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const source = await sharp({ create: { width: 96, height: 96, channels: 3, background: '#f00' } })
+    .png()
+    .toBuffer();
+  const url = 'https://i5.walmartimages.com/fallback.png';
+  let calls = 0;
+  const cache = createThumbnailCache({
+    directory,
+    originalDirectory: path.join(directory, 'originals'),
+    sleep: async () => {},
+    report: () => {},
+    download: async () => source,
+    downloadOriginal: async () => {
+      calls++;
+      throw Object.assign(new Error('network'), { code: 'ETIMEDOUT' });
+    },
+  });
+  await cache.get(url);
+  t.mock.method(OrderItem, 'count', async () => 1);
+  t.mock.method(OrderItem, 'findAll', async () => [
+    { id: 1, productImage: url, order: { orderNumber: 'FALLBACK-1' }, purchase: {} },
+  ]);
+  const response = new PassThrough();
+  response.setHeader = () => {};
+  const chunks = [];
+  response.on('data', (chunk) => chunks.push(chunk));
+  const complete = finished(response);
+  await exportOrders(
+    { filters: {}, exportFields: ['orderNumber', 'productImage'] },
+    response,
+    false,
+    { cache },
+  );
+  await complete;
+  assert.equal(calls, 3);
+  const zip = await JSZip.loadAsync(Buffer.concat(chunks));
+  const xml = await zip.file('xl/worksheets/sheet1.xml').async('string');
+  assert.match(xml, /_xlfn\.DISPIMG/);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(Buffer.concat(chunks));
+  const sheet = workbook.getWorksheet('订单明细');
+  assert.equal(sheet.getCell('B2').note, url);
+  const parsed = await embeddedImages({ workbook, zip }, sheet);
+  assert.equal(parsed.images.get('2:2').length, 1);
+  const media = Object.values(zip.files).find((entry) =>
+    /xl\/media\/wps-image-.*\.png/.test(entry.name),
+  );
+  assert.deepEqual(await media.async('nodebuffer'), source);
 });

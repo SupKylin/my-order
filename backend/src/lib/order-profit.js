@@ -1,4 +1,4 @@
-import { itemCurrency } from './walmart-market.js';
+import { itemCurrency, accountingCurrency } from './walmart-market.js';
 import { parseDecimal, roundedRatio, multiply } from './purchase-derived.js';
 import { assert } from '../errors.js';
 
@@ -50,26 +50,7 @@ function sellerRefund(row) {
     return {
       amount: moneyText(total),
       missing: false,
-      message: `加拿大站退款原币 CAD；退款时间截至 ${through}`,
-    };
-  }
-  if (itemCurrency(row) === 'CAD') {
-    const lines = (row.returnInfo?.lines || []).filter((line) => line.status === '已退款');
-    if (!lines.length)
-      return { amount: null, missing: false, message: '暂无已退款记录，利润按0计算' };
-    let total = 0n,
-      through = '';
-    for (const line of lines) {
-      const amount = moneyUnits(line.amount);
-      if (line.currency !== 'CAD' || amount == null || amount < 0n || !line.completedAt)
-        return { amount: null, missing: true, message: '加拿大退款币种或金额不完整，暂不计算利润' };
-      total += amount;
-      if (line.completedAt > through) through = line.completedAt;
-    }
-    return {
-      amount: moneyText(total),
-      missing: false,
-      message: `加拿大站退款原币 CAD；退款时间截至 ${through}`,
+      message: `加拿大站 CAD 退款按 1:1 计入 USD；退款时间截至 ${through}`,
     };
   }
   const hasRefund =
@@ -95,19 +76,10 @@ function sellerRefund(row) {
   };
 }
 
-// 金额仍保留原币，只有结算核算使用已保存的 CAD→USD 快照。
+// 加拿大按业务约定 1 CAD = 1 USD；旧汇率快照不再参与计算。
 export function settlementUsd(row, value) {
-  const amount = moneyUnits(value);
-  if (amount == null) return null;
-  if (itemCurrency(row) === 'USD') return amount;
-  const fx = row.purchase?.settlementFx;
-  if (itemCurrency(row) !== 'CAD' || fx?.base !== 'CAD' || fx?.quote !== 'USD') return null;
-  const rate = parseDecimal(fx.rate);
-  if (!rate || rate.integer <= 0n) return null;
-  const sign = amount < 0n ? -1n : 1n;
-  const numerator = (amount < 0n ? -amount : amount) * rate.integer;
-  const denominator = 10n ** BigInt(rate.scale);
-  return sign * ((numerator + denominator / 2n) / denominator);
+  if (!['USD', 'CAD'].includes(itemCurrency(row))) return null;
+  return moneyUnits(value);
 }
 
 /** 费率在结算时固定，按最新订单金额和已保存采购成本实时算利润，不回用店铺新费率。 */
@@ -118,12 +90,9 @@ export function itemProfit(row) {
   const disputeValue = row.purchase?.disputeSuccessAmount;
   const dispute = disputeValue == null || disputeValue === '' ? 0n : moneyUnits(disputeValue);
   const result = {
-    currency: itemCurrency(row),
+    currency: accountingCurrency(itemCurrency(row)),
     settlementCurrency: 'USD',
     settlementOrderAmount: null,
-    settlementExchangeRate: row.purchase?.settlementFx?.rate ?? null,
-    settlementRateDate: row.purchase?.settlementFx?.rateDate ?? null,
-    settlementRateSource: row.purchase?.settlementFx?.source ?? null,
     walmartRefundUsdAmount: null,
     commissionRate: null,
     commissionAmount: null,
@@ -162,8 +131,6 @@ export function itemProfit(row) {
   else if (row.purchase?.settlement !== '已结算') result.profitMessage = '尚未结算';
   else if (result.commissionRate == null)
     result.profitMessage = '结算时未保存佣金率，历史订单不自动补填';
-  else if (itemCurrency(row) === 'CAD' && converted == null)
-    result.profitMessage = '结算时未保存 CAD→USD 汇率，请重新结算';
   else if (result.commissionAmount == null) result.profitMessage = '订单金额缺失或格式无效';
   else if (!parseDecimal(row.purchase?.purchaseCost))
     result.profitMessage = '尚未结算或缺少采购成本';

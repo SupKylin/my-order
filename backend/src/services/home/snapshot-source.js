@@ -9,7 +9,7 @@ export function snapshotSource(store) {
           store.systemStoreName,
           store.clientId,
           store.clientSecret,
-          ...(store.marketplace === 'CA' ? ['CA', 'global-performance-v1'] : []),
+          ...(store.marketplace === 'CA' ? ['CA', 'global-performance-items-v2'] : []),
         ]),
       )
       .digest('hex')

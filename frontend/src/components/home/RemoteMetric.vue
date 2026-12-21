@@ -15,6 +15,8 @@ const hint = computed(() => {
   if (!m) return '等待每日任务更新';
   return [
     m.error,
+    m.source === 'canadaItems' &&
+      `来源：加拿大商品列表，完整读取 ${m.totalItems} 个 SKU，按 PUBLISHED 状态去重统计`,
     m.source === 'canadaSellerIncentives' &&
       '来源：加拿大 Pro Seller 计划；按平台计划口径，不等同于美国 Seller Performance',
     m.criteriaTier && `此项达标等级：${m.criteriaTier}`,
