@@ -609,7 +609,7 @@ export async function listIntegrationOrders(query) {
   };
 }
 /** 人工编辑允许显式清空字段，与导入时跳过空白的策略不同。 */
-export async function editItem(id, input, user) {
+export async function editItem(id, input, user, { partial = false, returnReceipt = false } = {}) {
   const external = user?.role === EXTERNAL_ROLE;
   if (external) {
     assert(
@@ -635,7 +635,7 @@ export async function editItem(id, input, user) {
     !Object.keys(input.fields || {}).some((key) => PURCHASE_AFTER_SALE_FIELDS.has(key)),
     '采购售后信息请在采购售后工单中维护，不能修改订单售后字段',
   );
-  await db.transaction(async (t) => {
+  const savedVersion = await db.transaction(async (t) => {
     const item = await OrderItem.findByPk(id, { transaction: t, lock: t.LOCK.UPDATE });
     assert(item, '记录不存在', 404);
     await assertItemAccess(item, user, t);
@@ -662,7 +662,7 @@ export async function editItem(id, input, user) {
         : field;
     });
     const patch = validatePatch(input.fields, {
-      requireKeys: !hasBase && !external,
+      requireKeys: !hasBase && !external && !partial,
       fieldDefinitions: editableDefinitions,
     });
     for (const key of ['purchaseStatus', 'purchaseChannel', 'purchaseNote', 'followupNote']) {
@@ -832,7 +832,10 @@ export async function editItem(id, input, user) {
       },
       { transaction: t },
     );
+    return item.version;
   });
+  // 对接接口只回执已提交的版本，避免提交后读取财务资料失败而误报写入失败。
+  if (returnReceipt) return { id: Number(id), version: savedVersion };
   return getItem(id, user);
 }
 /** 多选渠道覆盖原值；批量分配要么全部成功，要么整批回滚。 */

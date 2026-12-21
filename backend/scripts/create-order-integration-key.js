@@ -19,8 +19,8 @@ await fs.mkdir(path.dirname(keyPath), { recursive: true });
 await fs.writeFile(
   keyPath,
   [
-    '订单与采购信息只读对接 API Key（请单独交付指定同事，不提交 Git）',
-    '权限：全部店铺的完整订单明细和采购信息；仅 GET /api/integration/orders。',
+    '订单与采购信息对接 API Key（请单独交付指定同事，不提交 Git）',
+    '权限：全部店铺完整明细查询 GET /api/integration/orders；采购白名单批量更新 PATCH /api/integration/orders/purchases。',
     'API Key: ' + key,
     '',
     '服务器部署配置（仅摘要，不是调用时使用的密钥）：',
