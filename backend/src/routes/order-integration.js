@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { assert } from '../errors.js';
 import { normalizeValue } from '../validation.js';
 import { listIntegrationOrders } from '../services/orders.js';
+import { updateIntegrationPurchases } from '../services/order-integration.js';
 
 const queryKeys = new Set(['orderNumbers', 'shopNames', 'shopName', 'startDate', 'endDate']);
 
@@ -44,7 +45,7 @@ export function createOrderIntegrationRouter() {
       limit: 120,
       standardHeaders: 'draft-7',
       legacyHeaders: false,
-      message: { message: '订单查询过于频繁，请稍后重试' },
+      message: { message: '订单对接请求过于频繁，请稍后重试' },
     }),
   );
   router.use((req, _res, next) => {
@@ -67,6 +68,16 @@ export function createOrderIntegrationRouter() {
     // 用户明确授权全部店铺；此只读服务不创建用户或登录会话。
     const result = await listIntegrationOrders(integrationOrderQuery(req.query));
     res.json(result);
+  });
+  router.all('/orders/purchases', async (req, res) => {
+    if (req.method !== 'PATCH')
+      return res
+        .set('Allow', 'PATCH')
+        .status(405)
+        .json({ message: '此接口只允许 PATCH 批量更新采购信息' });
+    assert(req.is('application/json'), '请使用 Content-Type: application/json', 415);
+    assert(Object.keys(req.query).length === 0, '写入接口不接受查询参数，请在JSON中指定商品明细');
+    res.json(await updateIntegrationPurchases(req.body));
   });
   // 不回落到原登录路由，避免密钥意外获得其他业务接口权限。
   router.use((_req, res) => res.status(404).json({ message: '对接接口不存在' }));

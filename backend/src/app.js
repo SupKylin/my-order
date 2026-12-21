@@ -30,7 +30,7 @@ export function createApp() {
     await db.authenticate();
     res.json({ ok: true });
   });
-  // 独立只读边界：API Key 不生成登录会话，也不能用于其他业务接口。
+  // 独立对接边界：API Key 仅开放订单查询和采购白名单更新，不生成登录会话。
   app.use('/api/integration', createOrderIntegrationRouter());
   app.use('/api', sessionMiddleware(), validateRequestOrigin, createApiRouter());
   app.use('/api', (req, res) => res.status(404).json({ message: '接口不存在' }));
