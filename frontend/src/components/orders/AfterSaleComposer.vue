@@ -5,6 +5,7 @@ import FieldInput from '../FieldInput.vue';
 const props = defineProps({
   submit: { type: Function, required: true },
   disabled: Boolean,
+  textOnly: Boolean,
   label: { type: String, default: '发送记录' },
   subject: { type: String, default: '售后' },
 });
@@ -62,7 +63,7 @@ async function send() {
         :placeholder="`填写${subject}说明或回复内容`"
       />
     </el-form-item>
-    <el-form-item :label="`${subject}图片（每条最多20张）`">
+    <el-form-item v-if="!textOnly" :label="`${subject}图片（每条最多20张）`">
       <FieldInput :field="{ type: 'image' }" v-model="images" @uploading="uploadState" />
     </el-form-item>
     <el-button type="primary" :loading="sending" :disabled="disabled || uploading" @click="send">{{

@@ -1680,3 +1680,75 @@ test('关闭订单上的WFS工单仅可查看，所有工单修改仍被阻止',
   ])
     await rejects(operation, 409);
 });
+
+test('采购退款金额精确筛选：小数归一、零不含空、权限交集、分页及两个汇总一致', async () => {
+  const prefix = 'REFUND-FILTER-';
+  for (let i = 0; i < 25; i++) {
+    const order = await Order.create({ orderNumber: prefix + i });
+    const item = await OrderItem.create({
+      orderId: order.id,
+      shopName: i === 24 ? '售后B' : '售后A',
+      walmartSku: prefix + i,
+      purchaseChannelKey: prefix + i,
+      fulfillmentParty: 'SellerFulfilled',
+    });
+    await Purchase.create({ itemId: item.id, purchaseStatus: '采购中' });
+    await Ticket.create({
+      itemId: item.id,
+      createdBy: users.operator.id,
+      creatorName: users.operator.displayName,
+      lastActivityAt: new Date(),
+      purchaseRefundAmount: i === 21 ? '0.00' : i === 22 ? null : i === 23 ? '10.01' : '10.00',
+      status: i === 20 ? 'completed' : 'open',
+      supplierFeedbackAt: i === 0 ? new Date() : null,
+    });
+  }
+  const query = { q: prefix, purchaseRefundAmount: '10' };
+  for (const amount of ['10', '10.00', '010.0', ' 10.00 ']) {
+    const result = await list({ ...query, purchaseRefundAmount: amount }, users.operator);
+    assert.equal(result.total, 21);
+    assert.equal(result.rows.length, 20);
+    assert.equal(result.openCount, 20);
+    assert.equal(result.unfeedbackCount, 20);
+    assert(result.rows.every((row) => row.purchaseRefundAmount === '10.00'));
+  }
+  assert.equal((await list({ ...query, page: 2 }, users.operator)).rows.length, 1);
+  assert.equal(
+    (await list({ ...query, status: 'completed', supplierFeedback: 'yes' }, users.operator)).total,
+    0,
+  );
+  const independent = await list(
+    { ...query, status: 'completed', supplierFeedback: 'yes' },
+    users.operator,
+  );
+  assert.equal(independent.openCount, 1);
+  assert.equal(independent.unfeedbackCount, 20);
+  assert.equal((await list(query, users.admin)).total, 22);
+  assert.equal((await list({ ...query, shopNames: ['售后B'] }, users.operator)).total, 0);
+  assert.equal((await list({ ...query, ownerId: users.other.id }, users.admin)).total, 1);
+  assert.equal((await list({ ...query, purchaseStatus: ['采购失败'] }, users.admin)).total, 0);
+  for (const amount of ['0', '0.00', 0]) {
+    const zero = await list({ ...query, purchaseRefundAmount: amount }, users.operator);
+    assert.equal(zero.total, 1);
+    assert.equal(zero.openCount, 1);
+    assert.equal(zero.unfeedbackCount, 1);
+  }
+  assert.equal((await list({ ...query, purchaseRefundAmount: '' }, users.operator)).total, 24);
+  const response = await fetch(
+    base +
+      '/purchase-after-sales?' +
+      new URLSearchParams({ q: prefix, purchaseRefundAmount: '10.00' }),
+    { headers: sessions.operator },
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).total, 21);
+});
+
+test('采购退款筛选拒绝负数、超精度、溢出和注入输入', async () => {
+  for (const amount of ['-1', '1.001', 'NaN', '1e2', '10000000000000000', '1 OR 1=1', {}, [], true])
+    await rejects(() => list({ purchaseRefundAmount: amount }, users.admin), 400);
+  const response = await fetch(base + '/purchase-after-sales?purchaseRefundAmount=1.001', {
+    headers: sessions.admin,
+  });
+  assert.equal(response.status, 400);
+});

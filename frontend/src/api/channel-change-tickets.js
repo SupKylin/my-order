@@ -22,6 +22,7 @@ export const channelChangesApi = {
     ),
   batchApply: (body) => api.post(`${base}/batch-apply`, body, { timeout: 0 }),
   batchClose: (body) => api.post(`${base}/batch-close`, body, { timeout: 0 }),
+  batchReply: (body) => api.post(`${base}/batch-records`, body, { timeout: 0 }),
   options: () => api.get(`${base}/options`),
   create: (body) => api.post(base, body),
   detail: (id, before, around) => api.get(`${base}/${id}`, { params: { before, around } }),

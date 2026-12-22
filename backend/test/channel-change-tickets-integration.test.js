@@ -35,6 +35,7 @@ import {
   applyChannelChange as applyService,
   batchApplyChannelChanges as batchApply,
   batchCloseChannelChanges as batchClose,
+  batchReplyChannelChanges as batchReply,
 } from '../src/services/channel-change-tickets.js';
 import { migrateChannelChangeTickets } from '../src/migrations/channel-change-tickets.js';
 import {
@@ -1388,4 +1389,141 @@ test('真实 SSE 连接收到新消息和本账号已读通知，事件到达后
     assert.equal(await nextKind(), kind);
     assert.equal(await counts(), 0);
   });
+});
+
+test('批量追加沟通：四角色可用、保留原记录和订单、HTTP及重试去重', async () => {
+  for (const name of ['admin', 'supervisor', 'buyer', 'operator']) {
+    const a = await fixture(`batch-message-${name}-a`),
+      b = await fixture(`batch-message-${name}-b`);
+    const ta = await create(input(a.item), users.operator),
+      tb = await create(input(b.item), users.operator);
+    await apply(ta.id, { version: 1 }, users.buyer); // 已执行但仍处理中也能沟通。
+    const before = [(await a.purchase.reload()).toJSON(), (await b.purchase.reload()).toJSON()];
+    const body = {
+      items: [
+        { id: tb.id, version: 1 },
+        { id: ta.id, version: 2 },
+      ],
+      ...message('统一追加\n请确认新的采购安排'),
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(base + '/channel-change-tickets/batch-records', {
+        method: 'POST',
+        headers: sessions[name],
+        body: JSON.stringify(body),
+      });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).updated, 2);
+    }
+    for (const [t, version] of [
+      [ta, 3],
+      [tb, 2],
+    ]) {
+      const records = await Record.findAll({
+        where: { ticketId: t.id, requestId: body.requestId },
+      });
+      assert.equal(records.length, 1);
+      assert.equal(records[0].content, body.content);
+      assert.equal(records[0].actorId, users[name].id);
+      assert.equal(await Record.count({ where: { ticketId: t.id, kind: 'message' } }), 2);
+      const saved = await Ticket.findByPk(t.id);
+      assert.equal(saved.version, version);
+      assert.equal(saved.status, 'open');
+      assert(
+        await AuditLog.count({
+          where: { action: 'channel_change_ticket', 'details.recordId': records[0].id },
+        }),
+      );
+    }
+    assert.deepEqual((await a.purchase.reload()).toJSON(), before[0]);
+    assert.deepEqual((await b.purchase.reload()).toJSON(), before[1]);
+    await rejects(() => batchReply({ ...body, content: '改内容但重用标识' }, users[name]), 409);
+  }
+});
+
+test('批量沟通：冲突、越权、WFS、关闭订单及工单整批回滚，通知同事务且不重复', async () => {
+  const a = await fixture('batch-message-guards-a'),
+    b = await fixture('batch-message-guards-b', 'other');
+  const ta = await create(input(a.item), users.operator),
+    tb = await create(input(b.item), users.other);
+  const body = {
+    items: [
+      { id: ta.id, version: 1 },
+      { id: tb.id, version: 1 },
+    ],
+    ...message('批量校验消息'),
+  };
+  config.wecom.channelChangeWebhook =
+    'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=channel-test';
+  config.wecom.appUrl = 'https://orders.example.com';
+  try {
+    const baseline = {
+      records: await Record.count(),
+      logs: await AuditLog.count({ where: { action: 'channel_change_ticket' } }),
+      notifications: await Notification.count(),
+    };
+    const unchanged = async () => {
+      assert.equal(await Record.count(), baseline.records);
+      assert.equal(
+        await AuditLog.count({ where: { action: 'channel_change_ticket' } }),
+        baseline.logs,
+      );
+      assert.equal(await Notification.count(), baseline.notifications);
+      assert.equal(await currentVersion(ta.id), 1);
+    };
+    await rejects(
+      () =>
+        batchReply({ ...body, items: [body.items[0], { id: tb.id, version: 999 }] }, users.admin),
+      409,
+    );
+    await unchanged();
+    await rejects(() => batchReply(body, users.operator), 403);
+    await unchanged();
+    await b.item.update({ fulfillmentParty: 'WFSFulfilled' });
+    await rejects(() => batchReply(body, users.admin), 403);
+    await unchanged();
+    await b.item.update({ fulfillmentParty: 'SellerFulfilled', isManuallyClosed: true });
+    await rejects(() => batchReply(body, users.admin), 409);
+    await unchanged();
+    assert.equal((await detail(tb.id, {}, users.admin)).item.manualEditable, false);
+    await b.item.update({ isManuallyClosed: false });
+    await Ticket.update({ status: 'completed', openItemId: null }, { where: { id: tb.id } });
+    await rejects(() => batchReply(body, users.admin), 409);
+    await unchanged();
+    await Ticket.update({ status: 'open', openItemId: b.item.id }, { where: { id: tb.id } });
+    await Promise.all([batchReply(body, users.admin), batchReply(body, users.admin)]);
+    assert.equal(await Notification.count(), baseline.notifications + 2);
+    assert.equal(await Record.count(), baseline.records + 2);
+    assert.equal(await currentVersion(ta.id), 2);
+    assert.equal(await currentVersion(tb.id), 2);
+  } finally {
+    config.wecom.channelChangeWebhook = '';
+    config.wecom.appUrl = '';
+  }
+});
+
+test('批量沟通拒绝空白、超长、图片、无效版本及超量选择', async () => {
+  const a = await fixture('batch-message-validation');
+  const t = await create(input(a.item), users.operator);
+  const entry = { id: t.id, version: 1 };
+  const body = { items: [entry], ...message('有效内容') };
+  for (const change of [
+    { items: [] },
+    { items: [entry, entry] },
+    { items: Array(501).fill(entry) },
+    { items: [{ ...entry, version: 0 }] },
+    { items: [{ id: 'bad', version: 1 }] },
+    { content: '  ' },
+    { content: 'a'.repeat(12001) },
+    { requestId: 'bad' },
+    { images: ['bad'] },
+    { images: 'bad' },
+  ])
+    await rejects(() => batchReply({ ...body, ...change }, users.admin), 400);
+  await rejects(
+    () => batchReply(body, { ...users.admin.toJSON(), role: 'external_purchasing' }),
+    403,
+  );
+  assert.equal(await currentVersion(t.id), 1);
+  assert.equal(await Record.count({ where: { ticketId: t.id } }), 1);
 });

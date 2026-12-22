@@ -323,6 +323,10 @@ export async function listPurchaseAfterSales(query, user) {
   const sqlDirection = direction.toUpperCase();
   const where = {},
     itemWhere = {};
+  if (query.purchaseRefundAmount != null && query.purchaseRefundAmount !== '') {
+    const amount = refundAmount(query.purchaseRefundAmount);
+    if (amount !== null) where.purchaseRefundAmount = amount;
+  }
   const shopNames = filterValues(query.shopNames, '店铺筛选格式无效');
   if (shopNames.length) itemWhere.shopName = { [Op.in]: shopNames };
   if (query.ownerId != null && query.ownerId !== '')
