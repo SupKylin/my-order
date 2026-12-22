@@ -54,6 +54,20 @@ test('按订单去重、明细计采购、精确累加金额、排除取消行�
   stats.add(row('FUTURE', '2026-10-20T00:00:00Z', '999'));
   assert.deepEqual(stats.result(), {
     totalOrders: 3,
+    periodOrderAmount: '107.29',
+    periodMissingAmounts: 0,
+    purchaseFailedOrders: 0,
+    purchaseFailedItems: 0,
+    purchaseFailedMissingAmounts: 0,
+    purchaseFailedAmount: '0.00',
+    platformCancelledOrders: 1,
+    platformCancelledItems: 1,
+    platformCancelledMissingAmounts: 0,
+    platformCancelledAmount: '99.00',
+    lossMarkedOrders: 0,
+    lossMarkedItems: 0,
+    lossMarkedMissingAmounts: 0,
+    lossMarkedAmount: '0.00',
     totalSales: '8.29',
     yesterdayOrders: 2,
     yesterdaySales: '7.29',
@@ -63,6 +77,10 @@ test('按订单去重、明细计采购、精确累加金额、排除取消行�
     pendingPurchase: 1,
     purchaseSuccess: 2,
     missingOrderTime: 0,
+    unallocatableOrders: 0,
+    unallocatableItems: 0,
+    unallocatableMissingAmounts: 0,
+    unallocatableAmount: '0.00',
   });
 });
 test('缺失下单时间不猜测归属日期，日期下限包含美西 10 月 1 日零点', () => {

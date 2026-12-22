@@ -12,6 +12,7 @@ import { createApp } from '../src/app.js';
 import { hashPassword } from '../src/auth.js';
 import { WalmartReceipt } from '../src/services/walmart/models.js';
 import { WalmartClient } from '../src/services/walmart/client.js';
+import { SELLER_REFUND_VERSION } from '../src/services/home/seller-refund.js';
 
 // 只允许显式指定的一次性测试库，禁止测试清理业务数据库。
 const isolated = /^my_order_home_test_[0-9]+$/.test(config.db.database);
@@ -133,6 +134,8 @@ before(async () => {
           start: '2026-10-01',
           end: '2026-10-18',
           financeFormat: 2,
+          // 完整快照需包含当前退款版本，否则调度器会按旧报表触发补采。
+          sellerRefundVersion: SELLER_REFUND_VERSION,
           datesComplete: true,
           postedRefunds: [['2026-10-18', name === 'A' ? '0.20' : '0.40']],
           paidAmount: '12.34',
@@ -443,4 +446,118 @@ test('数据库锁防止多个实例同时执行，最多并行两家店铺，�
   await stores.B.destroy();
   assert.equal(await StoreSnapshot.count(), 1);
   assert.equal(await OrderItem.count(), 4);
+});
+
+test('业务问题金额按授权/站点/订单日期筛选，分店分组且退款保持独立月口径', async () => {
+  const own = await Store.create({
+    systemStoreName: 'ISSUE-OWN',
+    walmartStoreName: 'ISSUE-OWN',
+    ownerId: users.operations.id,
+    marketplace: 'US',
+    clientId: 'test',
+    clientSecret: 'test',
+  });
+  const third = await Store.create({
+    systemStoreName: 'ISSUE-THIRD',
+    walmartStoreName: 'ISSUE-THIRD',
+    ownerId: users.admin.id,
+    marketplace: 'US',
+    isThirdParty: true,
+    clientId: 'test',
+    clientSecret: 'test',
+  });
+  const ca = await Store.create({
+    systemStoreName: 'ISSUE-CA',
+    walmartStoreName: 'ISSUE-CA',
+    ownerId: users.operations.id,
+    marketplace: 'CA',
+    clientId: 'test',
+    clientSecret: 'test',
+  });
+  const order = await Order.create({ orderNumber: 'ISSUE-SAME-ORDER' });
+  let index = 0;
+  async function add(store, amount, time, allocatable = '否') {
+    const item = await OrderItem.create({
+      orderId: order.id,
+      shopName: store.systemStoreName,
+      walmartSku: `ISSUE-${++index}`,
+      purchaseChannelKey: `ISSUE-${index}`,
+      orderAmount: amount,
+      currency: 'USD',
+      walmart: { orderDate: time, statuses: ['Cancelled'] },
+    });
+    await Purchase.create({ itemId: item.id, allocatable });
+    return item;
+  }
+  const time = Date.parse('2026-10-18T12:00:00-08:00');
+  const first = await add(own, '10', time);
+  await add(own, '20', time);
+  await add(own, '40', time, '是');
+  await add(own, '80', time - 86400000);
+  await add(own, '90', null);
+  await add(third, '11', time);
+  await add(ca, '12', time);
+  const bulk = await OrderItem.bulkCreate(
+    Array.from({ length: 501 }, (_, i) => ({
+      orderId: order.id,
+      shopName: own.systemStoreName,
+      walmartSku: `ISSUE-BULK-${i}`,
+      purchaseChannelKey: `ISSUE-BULK-${i}`,
+      orderAmount: '0.01',
+      currency: 'USD',
+      walmart: { orderDate: time, statuses: ['Cancelled'] },
+    })),
+  );
+  await Purchase.bulkCreate(bulk.map((item) => ({ itemId: item.id, allocatable: '否' })));
+  for (const store of [own, third])
+    await updateStoreSnapshot(store, {
+      now,
+      remoteLoader: async () => ({
+        ...structuredClone(remote),
+        monthlyReturns: { ...remote.monthlyReturns, value: '7.00' },
+      }),
+    });
+  const query = {
+    scope: 'summary',
+    startDate: '2026-10-18',
+    endDate: '2026-10-18',
+    storeIds: [own.id, third.id, ca.id],
+  };
+  let report = await readHome(users.operations, now, query);
+  assert.deepEqual(
+    report.stores.map((store) => store.id),
+    [own.id],
+  );
+  assert.equal(report.stores[0].metrics.unallocatableAmount, '35.01');
+  assert.equal(report.stores[0].metrics.unallocatableItems, 503);
+  assert.equal(report.stores[0].metrics.unallocatableOrders, 1);
+  assert.equal(report.stores[0].metrics.missingOrderTime, 1);
+  assert.equal(report.stores[0].remote.monthlyRefund.value, '7.00');
+  report = await readHome(users.admin, now, query);
+  assert.equal(report.stores.length, 2);
+  assert.equal(
+    report.stores.find((store) => store.isThirdParty).metrics.unallocatableAmount,
+    '11.00',
+  );
+  const emptyPeriod = await readHome(users.operations, now, {
+    ...query,
+    startDate: '2026-10-19',
+    endDate: '2026-10-19',
+  });
+  assert.equal(emptyPeriod.stores[0].metrics.unallocatableAmount, '0.00');
+  assert.equal(emptyPeriod.stores[0].remote.monthlyRefund.value, '7.00');
+  const canada = await readHome(users.operations, now, { ...query, marketplace: 'CA' });
+  assert.equal(canada.stores.length, 1);
+  assert.equal(canada.stores[0].metrics.unallocatableAmount, '12.00');
+  await first.update({ isLoss: true });
+  await Purchase.update({ purchaseStatus: '采购失败' }, { where: { itemId: first.id } });
+  const issues = (await readHome(users.operations, now, query)).stores[0].metrics;
+  assert.equal(issues.purchaseFailedAmount, '10.00');
+  assert.equal(issues.lossMarkedAmount, '10.00');
+  assert.equal(issues.platformCancelledAmount, '75.01');
+  assert.equal(issues.periodOrderAmount, '75.01');
+  assert.equal(issues.totalOrders, 1);
+  await Purchase.update({ allocatable: '是' }, { where: { itemId: first.id } });
+  report = await readHome(users.operations, now, { ...query, ownerId: users.operations.id });
+  assert.equal(report.stores[0].metrics.unallocatableAmount, '25.01');
 });

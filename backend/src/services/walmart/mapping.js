@@ -99,6 +99,27 @@ export function isWalmartFunded(line) {
   );
 }
 
+/** 加拿大可同时返回原商品价和折后价，折后价是替代金额，不是另一笔商品费。 */
+export function canadaProductCharges(line) {
+  const products = (line.charges?.charge ?? []).filter((charge) => charge.chargeType === 'PRODUCT');
+  const discounted = products.filter((charge) => charge.chargeName === 'ITEM_PRICE_AFTER_DISCOUNT');
+  if (!discounted.length) return products;
+  assert(discounted.length === 1, '加拿大商品折后价不唯一，需核对平台费用');
+  assert(
+    products.every((charge) =>
+      ['ItemPrice', 'ITEM_PRICE_AFTER_DISCOUNT'].includes(charge.chargeName),
+    ) && products.filter((charge) => charge.chargeName === 'ItemPrice').length <= 1,
+    '加拿大商品费用结构不明确，需核对平台费用',
+  );
+  assert(
+    discounted[0].chargeAmount?.amount != null && discounted[0].isDiscount !== true,
+    '加拿大商品折后价缺失或标记异常，需核对平台费用',
+  );
+  // 必须保留0；不按金额相同去重，也不按商品数量再次相乘。
+  sumAmounts([discounted[0].chargeAmount.amount]);
+  return discounted;
+}
+
 /** 平台出资原价为单价，乘售出数量；PRODUCT/SHIPPING 已是行金额，不再乘数量。 */
 export function orderLineAmount(line, currency = 'USD') {
   const charges = line.charges?.charge ?? [];
@@ -112,7 +133,12 @@ export function orderLineAmount(line, currency = 'USD') {
     charges
       .filter((charge) => charge.chargeType === type && charge.chargeAmount?.amount != null)
       .map((charge) => charge.chargeAmount.amount);
-  let product = amounts('PRODUCT');
+  let product =
+    currency === 'CAD'
+      ? canadaProductCharges(line)
+          .filter((charge) => charge.chargeAmount?.amount != null)
+          .map((charge) => charge.chargeAmount.amount)
+      : amounts('PRODUCT');
   if (isWalmartFunded(line)) {
     const original = line.incentive.originalPrice;
     assert(original?.amount != null, 'Walmart 资助订单缺少原商品金额，需重新查询');
