@@ -1,8 +1,12 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { Download } from '@element-plus/icons-vue';
+import { ElMessage } from 'element-plus';
 import RemoteMetric from './RemoteMetric.vue';
 import { settlementSummary } from '../../utils/settlement-summary';
+import { businessIssueSummary } from '../../utils/business-issue-summary';
 import { PLATFORM_TIME_ZONE } from '../../utils/businessTime';
+import { downloadBusinessIssueReport } from '../../api/home';
 const props = defineProps({ report: Object, thirdParty: Boolean });
 const today = computed(() => props.report?.today || '');
 const isCanada = computed(() => props.report?.marketplace === 'CA');
@@ -31,6 +35,7 @@ function canadaMetric(summary, key) {
 }
 const page = ref(1),
   pageSize = ref(20);
+const reportLoading = ref(false);
 const filtered = computed(() =>
   (props.report?.stores || []).filter((row) => Boolean(row.isThirdParty) === props.thirdParty),
 );
@@ -50,13 +55,57 @@ const incomplete = computed(
 const settlement = computed(() => settlementSummary(filtered.value, today.value));
 const paid = computed(() => settlementSummary(filtered.value, today.value, 'previousPayment'));
 const refunds = computed(() => settlementSummary(filtered.value, today.value, 'monthlyRefund'));
-const cards = computed(() => [
+const issueDefinitions = [
+  { key: 'unallocatable', label: '不可分配订单金额', rule: '是否可分配＝否' },
+  { key: 'purchaseFailed', label: '采购失败订单金额', rule: '采购状态＝采购失败' },
+  { key: 'platformCancelled', label: '平台取消订单金额', rule: '商品行全部为平台已取消状态' },
   {
-    label: `当月退款额汇总（${props.report?.currency || 'USD'}）`,
-    value: refunds.value.value,
-    note: `PST 本月1日至今 · 已获取 ${refunds.value.available} 家 · 未获取 ${refunds.value.missing} 家 · 非完整或历史数据 ${refunds.value.historical} 家`,
-    persistentNote: true,
+    key: 'lossMarked',
+    label: '人工标记亏损订单金额',
+    rule: '已人工标记亏损，金额为订单面额，非实际亏损额',
   },
+];
+const issueSummary = (key, stores = filtered.value) => businessIssueSummary(stores, key);
+const missingOrderTimes = computed(() =>
+  filtered.value.reduce((sum, store) => sum + (store.metrics?.missingOrderTime || 0), 0),
+);
+const issueCards = computed(() => [
+  ...issueDefinitions.map(({ key, label, rule }) => {
+    const summary = issueSummary(key);
+    return {
+      label: `${label}（${props.report?.currency || 'USD'}）`,
+      value: props.report ? summary.value : '—',
+      period: `订单日期：${props.report?.startDate || '—'} 至 ${props.report?.endDate || '—'}（PST）`,
+      note: `${summary.orders} 单 / ${summary.items} 条商品明细 · ${rule}；保留已取消、已关闭记录。`,
+      ratio: `订单占比 ${summary.orderShare} · 金额占比 ${summary.amountShare}`,
+      warning: [
+        summary.missingAmounts
+          ? `${summary.missingAmounts} 条缺少金额，仅汇总已知金额，金额占比不可用`
+          : '',
+        summary.missingStores ? `${summary.missingStores} 家未取得统计` : '',
+        summary.denominatorMissing ? '期间订单金额不完整，金额占比不可用' : '',
+        missingOrderTimes.value
+          ? `${missingOrderTimes.value} 条订单明细缺少下单时间，未参与期间统计`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('；'),
+    };
+  }),
+  {
+    platformRefund: true,
+    label: `平台当月退款金额（${props.report?.currency || 'USD'}）`,
+    value: refunds.value.value,
+    ratio: '退款订单占比 —（当前汇总未提供去重订单数）；金额占比 —（退款时间口径不同）',
+    period: `退款完成时间：${today.value ? today.value.slice(0, 7) + '-01' : '—'} 至最近采集时点（PST）`,
+    note: `已获取 ${refunds.value.available} 家 · 未获取 ${refunds.value.missing} 家 · 非完整或历史数据 ${refunds.value.historical} 家。含税退款总额，不含采购售后退款。`,
+    warning:
+      refunds.value.missing || refunds.value.historical
+        ? '含缺失、非完整或历史数据，请查看店铺明细提示。'
+        : '',
+  },
+]);
+const cards = computed(() => [
   { label: '店铺', value: filtered.value.length, note: `已统计 ${ready.value.length} 家` },
   { label: '期间订单', value: sum('totalOrders'), note: '客户订单号去重' },
   {
@@ -120,6 +169,30 @@ function time(value) {
     ? new Date(value).toLocaleString('zh-CN', { timeZone: PLATFORM_TIME_ZONE, hour12: false })
     : '等待更新';
 }
+async function downloadReport() {
+  if (!props.report || !filtered.value.length) return;
+  reportLoading.value = true;
+  try {
+    const blob = await downloadBusinessIssueReport({
+      marketplace: props.report.marketplace,
+      startDate: props.report.startDate,
+      endDate: props.report.endDate,
+      ownerId: props.report.ownerId || null,
+      storeIds: filtered.value.map((store) => store.id),
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `业务问题分析报告_${props.report.startDate}_${props.report.endDate}_${props.thirdParty ? '三方店铺' : '自有店铺'}.xlsx`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+    ElMessage.success('分析报告已下载');
+  } catch {
+    ElMessage.error('分析报告生成失败，请稍后重试');
+  } finally {
+    reportLoading.value = false;
+  }
+}
 </script>
 <template>
   <section class="home-page">
@@ -129,6 +202,37 @@ function time(value) {
         <p>订单统计期间：{{ report?.startDate }} 至 {{ report?.endDate }}（PST）</p>
       </div>
     </div>
+    <section class="business-issues" aria-label="业务问题金额分析">
+      <div class="issue-heading">
+        <h3>业务问题金额</h3>
+        <el-button
+          :icon="Download"
+          :loading="reportLoading"
+          :disabled="!report || !filtered.length"
+          @click="downloadReport"
+          >下载数据分析报告</el-button
+        >
+      </div>
+      <div class="home-cards issue-cards">
+        <article
+          v-for="card in issueCards"
+          :key="card.label"
+          :class="{ 'refund-card': card.platformRefund }"
+        >
+          <span>{{ card.label }}</span>
+          <strong>{{ card.value }}</strong>
+          <small class="persistent-note issue-ratio">{{ card.ratio }}</small>
+          <small class="persistent-note">{{ card.period }}</small>
+          <small class="persistent-note">{{ card.note }}</small>
+          <small v-if="card.warning" class="persistent-note issue-warning">{{
+            card.warning
+          }}</small>
+        </article>
+      </div>
+      <p class="issue-explanation">
+        订单占比＝该类订单数÷所选期间全部订单数（每店按订单号去重）；金额占比＝该类商品明细金额÷期间全部明细金额（含取消订单，不含税）。分类可重叠，不相加为净损失；当前期间无订单或金额为零时占比显示“—”。平台退款仍按本月退款完成时间统计。
+      </p>
+    </section>
     <div class="home-cards">
       <article v-for="card in cards" :key="card.label">
         <span>{{ card.label }}</span
@@ -183,7 +287,30 @@ function time(value) {
               ><RemoteMetric :metric="row.remote.previousPayment" /></template
           ></el-table-column>
           <el-table-column
-            :label="'当月退款额（USD）'.replace('USD', report?.currency || 'USD')"
+            v-for="issue in issueDefinitions"
+            :key="issue.key"
+            :label="`${issue.label}（${report?.currency || 'USD'}）`"
+            width="270"
+          >
+            <template #default="{ row }">
+              <div class="home-store">
+                <span>{{ row.metrics?.[`${issue.key}Amount`] ?? '—' }}</span>
+                <small
+                  >{{ row.metrics?.[`${issue.key}Orders`] ?? '—' }} 单 /
+                  {{ row.metrics?.[`${issue.key}Items`] ?? '—' }} 条明细</small
+                >
+                <small
+                  >订单占比 {{ issueSummary(issue.key, [row]).orderShare }} · 金额占比
+                  {{ issueSummary(issue.key, [row]).amountShare }}</small
+                >
+                <small v-if="row.metrics?.[`${issue.key}MissingAmounts`]"
+                  >{{ row.metrics[`${issue.key}MissingAmounts`] }} 条金额缺失，仅汇总已知金额</small
+                >
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column
+            :label="'平台当月退款金额（USD）'.replace('USD', report?.currency || 'USD')"
             width="235"
             ><template #default="{ row }"
               ><RemoteMetric :metric="row.remote.monthlyRefund" /></template
@@ -263,6 +390,44 @@ function time(value) {
   </section>
 </template>
 <style scoped>
+.refund-card {
+  grid-column: 1 / -1;
+}
+.issue-ratio {
+  font-weight: 600;
+}
+.business-issues h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.issue-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.home-cards.issue-cards {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.issue-explanation {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+}
+.home-cards .issue-warning {
+  color: var(--el-color-warning-dark-2);
+}
+.issue-cards small {
+  line-height: 1.6;
+}
+@media (max-width: 650px) {
+  .home-cards.issue-cards {
+    grid-template-columns: 1fr;
+  }
+}
+
 .platform-period-note {
   margin: 0 0 12px;
   color: var(--el-text-color-secondary);

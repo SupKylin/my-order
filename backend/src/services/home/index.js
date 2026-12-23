@@ -94,6 +94,7 @@ async function collectStoresStatistics(
         'currency',
         'fulfillmentParty',
         'orderStatus',
+        'isLoss',
       ],
       where: { shopName: { [Op.in]: [...groups.keys()] }, id: { [Op.gt]: cursor } },
       include: [

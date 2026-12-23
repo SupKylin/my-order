@@ -18,3 +18,12 @@ export function loadHomeReport(filters) {
   }
   return pending.get(user);
 }
+
+export function downloadBusinessIssueReport(filters) {
+  return api.get('/home/business-issues/report', {
+    params: { ...filters, scope: 'summary', storeIds: JSON.stringify(filters.storeIds || []) },
+    responseType: 'blob',
+    timeout: 10 * 60 * 1000,
+    silent: true,
+  });
+}

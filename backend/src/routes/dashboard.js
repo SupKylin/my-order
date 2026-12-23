@@ -14,12 +14,22 @@ import { ROLES } from '../fields.js';
 import { getFieldDefinitions } from '../services/dictionaries.js';
 import { config } from '../config.js';
 import { readHome } from '../services/home/index.js';
+import { buildBusinessIssueReport } from '../services/home/business-issue-report.js';
 
 export function createDashboardRouter() {
   const router = Router();
   router.get('/home', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json(await readHome(req.user, Date.now(), req.query));
+  });
+  router.get('/home/business-issues/report', async (req, res) => {
+    const { buffer, filename } = await buildBusinessIssueReport(req.query, req.user);
+    res.set({
+      'Cache-Control': 'no-store',
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    });
+    res.send(buffer);
   });
   router.get('/meta', async (req, res) =>
     res.json({
