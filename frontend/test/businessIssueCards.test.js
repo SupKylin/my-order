@@ -87,7 +87,7 @@ test('实际概况组件分开显示两类金额，分组/筛选变化重算，�
   assert.match(state.issueCards.value[0].ratio, /订单占比 10.00% · 金额占比 10.00%/);
   assert.equal(state.issueCards.value[4].value, '78.00');
   assert.match(state.issueCards.value[0].period, /2026-11-22 至 2026-12-21/);
-  assert.match(state.issueCards.value[4].period, /2026-12-01 至最近采集/);
+  assert.match(state.issueCards.value[4].period, /2026-12.*仅已取得账期/);
   state.page.value = 2;
   assert.equal(state.visible.value.length, 6);
   assert.equal(state.issueCards.value[0].value, '260.00');
@@ -106,7 +106,7 @@ test('实际概况组件分开显示两类金额，分组/筛选变化重算，�
   assert.equal(state.page.value, 1);
   assert.equal(state.issueCards.value[0].value, '10.00');
   assert.match(state.issueCards.value[0].period, /2026-12-10 至 2026-12-10/);
-  assert.match(state.issueCards.value[4].period, /2026-12-01/);
+  assert.match(state.issueCards.value[4].period, /2026-12/);
 });
 
 test('缺失金额、下单时间和历史退款在组件中明确提示，不显示伪零', async (t) => {

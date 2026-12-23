@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import RemoteMetric from './RemoteMetric.vue';
+import RefundReportChart from './RefundReportChart.vue';
 import { settlementSummary } from '../../utils/settlement-summary';
 import { businessIssueSummary } from '../../utils/business-issue-summary';
 import { PLATFORM_TIME_ZONE } from '../../utils/businessTime';
@@ -50,7 +51,15 @@ const incomplete = computed(
 );
 const settlement = computed(() => settlementSummary(filtered.value, today.value));
 const paid = computed(() => settlementSummary(filtered.value, today.value, 'previousPayment'));
-const refunds = computed(() => settlementSummary(filtered.value, today.value, 'monthlyRefund'));
+const refunds = computed(() =>
+  settlementSummary(
+    isCanada.value
+      ? filtered.value.map((store) => ({ ...store, snapshotDate: today.value }))
+      : filtered.value,
+    today.value,
+    'monthlyRefund',
+  ),
+);
 const issueDefinitions = [
   { key: 'unallocatable', label: '不可分配订单金额', rule: '是否可分配＝否' },
   { key: 'purchaseFailed', label: '采购失败订单金额', rule: '采购状态＝采购失败' },
@@ -90,11 +99,15 @@ const issueCards = computed(() => [
   }),
   {
     platformRefund: true,
-    label: `平台当月退款金额（${props.report?.currency || 'USD'}）`,
+    label: `${isCanada.value ? '加拿大当月退款金额' : '当月已出报表退款金额'}（${props.report?.currency || 'USD'}）`,
     value: refunds.value.value,
-    ratio: '退款订单占比 —（当前汇总未提供去重订单数）；金额占比 —（退款时间口径不同）',
-    period: `退款完成时间：${today.value ? today.value.slice(0, 7) + '-01' : '—'} 至最近采集时点（PST）`,
-    note: `已获取 ${refunds.value.available} 家 · 未获取 ${refunds.value.missing} 家 · 非完整或历史数据 ${refunds.value.historical} 家。含税退款总额，不含采购售后退款。`,
+    ratio: isCanada.value
+      ? '采购成功且已退款 · 按退款完成月统计，不计算下单占比'
+      : '按财务报表金额统计；与订单日期口径不同，不计算订单占比',
+    period: `${isCanada.value ? '退款完成月份' : '报表月份'}：${today.value ? today.value.slice(0, 7) : '—'} · ${isCanada.value ? '已同步退款明细' : '仅已取得账期'}`,
+    note: isCanada.value
+      ? `已统计 ${refunds.value.available} 家 · 待核实或历史数据 ${refunds.value.historical} 家；仅限三种采购成功状态和官方已退款同时满足，实际CAD退款按USD 1:1。`
+      : `已获取 ${refunds.value.available} 家 · 未获取 ${refunds.value.missing} 家 · 非完整或历史数据 ${refunds.value.historical} 家。财务报表退款净额（含税、冲正抵减），不含采购售后退款。`,
     warning:
       refunds.value.missing || refunds.value.historical
         ? '含缺失、非完整或历史数据，请查看店铺明细提示。'
@@ -193,9 +206,19 @@ function time(value) {
         </article>
       </div>
       <p class="issue-explanation">
-        订单占比＝该类订单数÷所选期间全部订单数（每店按订单号去重）；金额占比＝该类商品明细金额÷期间全部明细金额（含取消订单，不含税）。分类可重叠，不相加为净损失；当前期间无订单或金额为零时占比显示“—”。平台退款仍按本月退款完成时间统计。
+        订单占比＝该类订单数÷所选期间全部订单数（每店按订单号去重）；金额占比＝该类商品明细金额÷期间全部明细金额（含取消订单，不含税）。分类可重叠，不相加为净损失；当前期间无订单或金额为零时占比显示“—”。{{
+          isCanada
+            ? '加拿大退款按退款完成月份统计，并要求采购成功且已退款。'
+            : '平台退款按报表出具月份统计。'
+        }}
       </p>
     </section>
+    <RefundReportChart
+      :stores="filtered"
+      :period="report?.refundPeriod"
+      :today="today"
+      :marketplace="report?.marketplace"
+    />
     <div class="home-cards">
       <article v-for="card in cards" :key="card.label">
         <span>{{ card.label }}</span
@@ -273,7 +296,7 @@ function time(value) {
             </template>
           </el-table-column>
           <el-table-column
-            :label="'平台当月退款金额（USD）'.replace('USD', report?.currency || 'USD')"
+            :label="`${isCanada ? '加拿大当月退款' : '当月已出报表退款'}（${report?.currency || 'USD'}）`"
             width="235"
             ><template #default="{ row }"
               ><RemoteMetric :metric="row.remote.monthlyRefund" /></template
@@ -338,7 +361,11 @@ function time(value) {
       </div>
       <div class="management-footer">
         <span class="muted"
-          >未发货：待确认或已确认；待采购：未审核明细。绩效按卖家责任口径；当月退款按退款完成时间统计，含税；付款金额以各店铺报表时间为准，非银行到账。</span
+          >未发货：待确认或已确认；待采购：未审核明细。绩效按卖家责任口径；{{
+            isCanada
+              ? '加拿大退款要求采购成功且官方已退款，按完成月统计；'
+              : '当月退款按财务报表出具月份统计，含税且冲正抵减；'
+          }}付款金额以各店铺报表时间为准，非银行到账。</span
         >
         <el-pagination
           v-model:current-page="page"

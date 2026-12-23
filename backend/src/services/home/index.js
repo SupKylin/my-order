@@ -17,7 +17,15 @@ import { pstDay, createStatistics } from './statistics.js';
 import { fetchRemoteMetrics, REMOTE_METRICS } from './remote.js';
 import { createDailyStatistics, dailyReport } from './daily.js';
 import { RECON_VERSION, storeFinance } from './reconciliation.js';
-import { RETURNS_VERSION, monthlyReturnsMetric } from './returns.js';
+import {
+  financialRefundReports,
+  currentReportRefund,
+  refundReportWindow,
+} from './financial-refunds.js';
+import {
+  createCanadaPurchaseRefunds,
+  canadaPurchaseRefundMetric,
+} from './canada-purchase-refunds.js';
 import { homeFilters } from './filters.js';
 import { createProfitStatistics, profitReport } from './profit.js';
 
@@ -27,8 +35,7 @@ export function snapshotDue(snapshot, store, now = Date.now()) {
     !snapshot ||
     snapshot.sourceKey !== snapshotSource(store) ||
     snapshot.snapshotDate !== pstDay(now) ||
-    snapshot.remote?.financeFormat !== 2 ||
-    snapshot.remote?.returnsVersion !== RETURNS_VERSION
+    snapshot.remote?.financeFormat !== 2
   )
     return true;
   // 旧版加拿大快照曾将在线 SKU 标为 unavailable；Global 端点现已确认可用，
@@ -42,7 +49,6 @@ export function snapshotDue(snapshot, store, now = Date.now()) {
       (key) => !['ok', 'unavailable'].includes(snapshot.remote?.[key]?.status),
     ) ||
       (store.marketplace === 'CA' && snapshot.remote?.canadaPerformance?.status !== 'ok') ||
-      snapshot.remote?.monthlyReturns?.status !== 'ok' ||
       snapshot.remote?.reconciliation?.version !== RECON_VERSION ||
       !['ok', 'unavailable'].includes(snapshot.remote?.reconciliation?.status) ||
       Object.values(snapshot.remote?.reconciliation?.reports || {}).some(
@@ -69,6 +75,7 @@ async function collectStoresStatistics(
             ? snapshots.get(store.id).remote?.reconciliation
             : null,
         ),
+        canadaRefunds: store.marketplace === 'CA' ? createCanadaPurchaseRefunds(now) : null,
         statistics: createStatistics(now, range),
         profit: createProfitStatistics(now, range),
         daily: createDailyStatistics(
@@ -127,6 +134,7 @@ async function collectStoresStatistics(
     for (const row of rows) {
       const item = row.toJSON();
       const group = groups.get(item.shopName);
+      group.canadaRefunds?.add(item);
       group.statistics.add(item);
       group.daily.add(item);
       item.sellerRefund = group.sellerRefund(item);
@@ -138,7 +146,12 @@ async function collectStoresStatistics(
   return new Map(
     [...groups.values()].map((group) => [
       group.id,
-      { ...group.statistics.result(), daily: group.daily.result(), profit: group.profit.result() },
+      {
+        ...group.statistics.result(),
+        daily: group.daily.result(),
+        profit: group.profit.result(),
+        ...(group.canadaRefunds ? { canadaRefunds: group.canadaRefunds.result() } : {}),
+      },
     ]),
   );
 }
@@ -172,8 +185,7 @@ export async function updateStoreSnapshot(
     measuredAt: retryOnly ? previous.measuredAt : attemptedAt,
     // 保留原表结构；订单统计由 readHome 实时计算，不再写入每日快照。
     metrics: {},
-    attempts:
-      retryOnly && previous.remote?.returnsVersion === RETURNS_VERSION ? previous.attempts + 1 : 1,
+    attempts: retryOnly ? previous.attempts + 1 : 1,
     attemptedAt,
   };
   let remote;
@@ -195,21 +207,12 @@ export async function updateStoreSnapshot(
     );
   }
   remote.financeFormat = 2;
-  remote.returnsVersion = RETURNS_VERSION;
   if (store.marketplace === 'CA' && !remote.canadaPerformance)
     remote.canadaPerformance = {
       ...(sameSource ? previous.remote?.canadaPerformance : {}),
       source: 'canadaSellerIncentives',
       status: 'error',
       error: '加拿大 Pro Seller 数据采集失败，请检查店铺密钥配置',
-    };
-  if (!remote.monthlyReturns)
-    remote.monthlyReturns = {
-      ...monthlyReturnsMetric(sameSource ? previous.remote?.monthlyReturns : null, now),
-      version: RETURNS_VERSION,
-      status: 'error',
-      statusText: '退款采集失败',
-      error: '请检查店铺密钥配置和退货退款接口权限',
     };
   if (!remote.reconciliation)
     remote.reconciliation = {
@@ -229,6 +232,7 @@ export async function updateStoreSnapshot(
 export async function readHome(user, now = Date.now(), query = {}) {
   const marketplace = walmartMarket({ marketplace: query.marketplace });
   const filters = homeFilters(query, now);
+  const refundPeriod = refundReportWindow(query.refundStartMonth, now);
   return db.transaction(
     { isolationLevel: Transaction.ISOLATION_LEVELS.REPEATABLE_READ },
     async (transaction) => {
@@ -256,7 +260,13 @@ export async function readHome(user, now = Date.now(), query = {}) {
       const visibleStores = stores.map((store) => {
         const row = byId.get(store.id);
         const snapshot = row?.sourceKey === snapshotSource(store) ? row : null;
+        const finance = financialRefundReports(snapshot?.remote?.reconciliation, {
+          marketplace,
+          now,
+        });
         return {
+          refundReports: finance,
+          ...(marketplace === 'CA' ? { canadaRefunds: metrics.get(store.id)?.canadaRefunds } : {}),
           id: store.id,
           marketplace,
           currency: 'USD',
@@ -280,11 +290,20 @@ export async function readHome(user, now = Date.now(), query = {}) {
                     marketplace === 'CA'
                       ? {
                           status: 'unavailable',
-                          statusText: '加拿大站财务报表暂不可用',
-                          error: '尚未核实加拿大站官方结算报表接口',
+                          statusText: '加拿大财务API暂不支持',
+                          error:
+                            '官方公开Payments/Recon API标注US only；加拿大财报可从Seller Center下载',
                         }
                       : storeFinance(snapshot.remote?.reconciliation, now).previousPayment,
-                  monthlyRefund: monthlyReturnsMetric(snapshot.remote?.monthlyReturns, now),
+                  monthlyRefund: currentReportRefund(finance, now),
+                }
+              : {}),
+            ...(marketplace === 'CA'
+              ? {
+                  monthlyRefund: canadaPurchaseRefundMetric(
+                    metrics.get(store.id)?.canadaRefunds,
+                    now,
+                  ),
                 }
               : {}),
             ...Object.fromEntries(
@@ -296,6 +315,7 @@ export async function readHome(user, now = Date.now(), query = {}) {
         };
       });
       return {
+        refundPeriod,
         marketplace,
         currency: 'USD',
         today: pstDay(now),

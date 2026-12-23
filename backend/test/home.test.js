@@ -240,6 +240,7 @@ test('加拿大在线 SKU 与 Pro Seller 走 Global 接口，不调用美国绩�
   assert.equal(result.canadaPerformance.criteria.cancellationRate.value, 0);
   assert.ok(paths.some((path) => path.startsWith('/v3/items?')));
   assert.ok(!paths.some((path) => path.includes('/items/count')));
+  assert.ok(!paths.some((path) => path.startsWith('/v3/returns?')));
   assert.ok(
     paths.every(
       (path) =>
@@ -305,11 +306,11 @@ test('每日更新及重启补做、失败有限重试、更换密钥失效', ()
   assert.equal(snapshotDue(snapshot, store, now + 86400000), true);
   assert.equal(snapshotDue(snapshot, { ...store, clientSecret: 'changed' }, now), true);
   delete snapshot.remote.returnsVersion;
-  assert.equal(snapshotDue(snapshot, store, now), true);
+  assert.equal(snapshotDue(snapshot, store, now), false);
   snapshot.remote.returnsVersion = 2;
   snapshot.remote.monthlyReturns.status = 'error';
   assert.equal(snapshotDue(snapshot, store, now + 1000), false);
-  assert.equal(snapshotDue(snapshot, store, now + 15 * 60000), true);
+  assert.equal(snapshotDue(snapshot, store, now + 15 * 60000), false);
   snapshot.remote.monthlyReturns.status = 'ok';
   snapshot.remote.srr.status = 'error';
   assert.equal(snapshotDue(snapshot, store, now + 1000), false);

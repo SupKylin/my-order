@@ -24,6 +24,11 @@ const hint = computed(() => {
     m.nextRefreshDate && `计划等级下次刷新（PST）：${reportTime(m.nextRefreshDate)}`,
     m.rewards?.length &&
       `奖励：${m.rewards.map((r) => `${r.reward}（${r.isRewardActive ? '已启用' : '未启用'}）`).join('、')}`,
+    m.source === 'reconciliation' &&
+      '来源：沃尔玛财务报表Refund客户款项，商品、运费及税费，冲正抵减；不含佣金等结算调整',
+    m.reportMonth && `报表月份：${m.reportMonth}；已取得${m.reportCount || 0}期`,
+    m.source === 'canadaPurchaseReturns' &&
+      '加拿大业务口径：当前三种采购成功之一且对应官方明细已退款，按保存的退款完成月份归属，CAD按USD 1:1；只统计已同步数据，不代表财报',
     m.source === 'returns' && '来源：退货退款接口，仅统计已完成退款（含税）；不是财务账期净额',
     m.asOf && `退款数据截至（PST）：${reportTime(m.asOf)}`,
     m.periodStart && `统计范围：${m.periodStart} 至 ${m.periodEnd}`,
@@ -60,6 +65,12 @@ const hint = computed(() => {
       <small v-else-if="!metric">等待更新</small>
       <small v-if="metric?.periodStart">{{ metric.periodStart }} 至 {{ metric.periodEnd }}</small>
       <small v-if="metric?.coverageThrough">覆盖至 {{ metric.coverageThrough }}</small>
+      <small v-if="metric?.source === 'reconciliation'"
+        >财务报表 · {{ metric.reportMonth }} · {{ metric.reportCount || 0 }}期</small
+      >
+      <small v-if="metric?.source === 'canadaPurchaseReturns'"
+        >{{ metric.orders }}单 / {{ metric.refundedLines }}条已退款 · CAD按USD 1:1</small
+      >
       <small v-if="metric?.source === 'returns'">已完成退款 · 含税</small>
       <small v-if="metric?.source === 'canadaSellerIncentives' && !unit && metric?.nextRefreshDate"
         >下次等级刷新 {{ reportTime(metric.nextRefreshDate) }}</small
