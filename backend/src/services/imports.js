@@ -11,7 +11,7 @@ import {
   Purchase,
   AuditLog,
 } from '../models.js';
-import { uploadPath, saveImage } from './storage.js';
+import { loadUploadedWorkbook, saveImage } from './storage.js';
 import { validatePatch } from '../validation.js';
 import { templatePayload } from './templates.js';
 import { getFieldDefinitions } from './dictionaries.js';
@@ -71,9 +71,9 @@ export async function getExcelUpload(id) {
 }
 export async function inspectExcel(id, sheetName, headerRow) {
   // 工作簿解析器体积较大，仅在检查或导入 Excel 时加载。
-  const { loadWorkbook, workbookInfo } = await import('../lib/excel/index.js');
+  const { workbookInfo } = await import('../lib/excel/index.js');
   return workbookInfo(
-    (await loadWorkbook(uploadPath(await getExcelUpload(id)))).workbook,
+    (await loadUploadedWorkbook(await getExcelUpload(id))).workbook,
     sheetName,
     Number(headerRow || 1),
   );
@@ -81,7 +81,7 @@ export async function inspectExcel(id, sheetName, headerRow) {
 /** 预览保存数据快照和目标版本，尚不修改订单。 */
 export async function prepareImport(input, user, kind = 'legacy') {
   assertPurchaseImport(kind);
-  const { loadWorkbook, extractRows } = await import('../lib/excel/index.js');
+  const { extractRows } = await import('../lib/excel/index.js');
   const sources = kind === 'purchase' ? input?.sources : [input];
   assert(
     Array.isArray(sources) &&
@@ -149,7 +149,7 @@ export async function prepareImport(input, user, kind = 'legacy') {
     };
     firstTemplate ||= effectiveTemplate;
     const extracted = await extractRows(
-      await loadWorkbook(uploadPath(upload)),
+      await loadUploadedWorkbook(upload),
       effectiveTemplate,
       (buffer) => saveImage(buffer, user.id, upload.originalName),
       fieldDefinitions,

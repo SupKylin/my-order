@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily order retention at 04:10 Beijing time
+
+[Timer]
+OnCalendar=*-*-* 04:10:00 Asia/Shanghai
+RandomizedDelaySec=300
+Persistent=true
+Unit=my-order-retention.service
+
+[Install]
+WantedBy=timers.target

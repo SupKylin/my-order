@@ -1,0 +1,14 @@
+[Unit]
+Description=Order system daily backup and retention
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+WorkingDirectory=/opt/my-order-maintenance
+ExecStart=/usr/bin/python3 /opt/my-order-maintenance/retention.py --application --apply
+TimeoutStartSec=6h
+
