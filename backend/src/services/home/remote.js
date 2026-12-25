@@ -3,7 +3,6 @@ import { fetchCanadaPublishedSku } from './canada-items.js';
 import { SELLER_REFUND_VERSION } from './seller-refund.js';
 import { WalmartClient } from '../walmart/client.js';
 import { fetchReconciliation, RECON_VERSION } from './reconciliation.js';
-import { fetchMonthlyReturns, RETURNS_VERSION, refundMonth } from './returns.js';
 
 export const REMOTE_METRICS = {
   publishedSku: '/v3/items/count?status=PUBLISHED',
@@ -76,7 +75,7 @@ export async function fetchRemoteMetrics(
   previous = {},
   { client = new WalmartClient(store), now = new Date(), retryOnly = false } = {},
 ) {
-  const result = { financeFormat: 2, returnsVersion: RETURNS_VERSION };
+  const result = { financeFormat: 2 };
   const requests = new Map();
   const isCanada = store.marketplace === 'CA';
   const unsupported = {
@@ -132,14 +131,6 @@ export async function fetchRemoteMetrics(
       retryOnly && previous.canadaPerformance?.status === 'ok'
         ? previous.canadaPerformance
         : await fetchCanadaPerformance(client, previous.canadaPerformance, now);
-  result.monthlyReturns =
-    retryOnly &&
-    previous.monthlyReturns?.version === RETURNS_VERSION &&
-    previous.monthlyReturns?.periodStart === refundMonth(now).periodStart &&
-    (previous.monthlyReturns?.currency || 'USD') === (isCanada ? 'CAD' : 'USD') &&
-    previous.monthlyReturns.status === 'ok'
-      ? previous.monthlyReturns
-      : await fetchMonthlyReturns(client, previous.monthlyReturns, now);
   result.reconciliation = isCanada
     ? { ...unsupported, version: RECON_VERSION }
     : retryOnly &&

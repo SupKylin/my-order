@@ -2,7 +2,7 @@ import { test as baseTest, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
 import { config } from '../src/config.js';
-import { db, User, Store, OrderItem, Purchase, Order } from '../src/models.js';
+import { db, User, Store, OrderItem, Purchase, Order, AuditLog } from '../src/models.js';
 import { WalmartSync, WalmartReceipt } from '../src/services/walmart/models.js';
 import {
   configureSync,
@@ -18,6 +18,7 @@ import { WALMART_ORDER_START_MS } from '../src/services/walmart/order-range.js';
 import { backfillWalmartCancellationIntent } from '../src/migrations/walmart-cancellation-intent.js';
 import { buildFilters } from '../src/services/orders.js';
 import { repairOrderIncentives } from '../src/services/walmart/incentive-repair.js';
+import { repairCanadaAmounts } from '../src/services/walmart/canada-amount-repair.js';
 import { derivePurchaseFields } from '../src/lib/purchase-derived.js';
 
 const startSync = (id, options = {}) =>
@@ -633,6 +634,9 @@ test('密钥初始化失败也记录开始时间，自动下一轮不会立即�
   const badStore = await Store.create({
     walmartStoreName: '无效平台',
     systemStoreName: '无效店铺',
+    // 已绑定但初始化失败，才能进入本用例要验证的同步重试路径。
+    clientId: 'test',
+    clientSecret: 'test',
   });
   await configureSync(badStore.id, true, actor);
   let calls = 0;
@@ -1009,4 +1013,141 @@ test('商品图片缓存不跨店铺、SKU，也不借用同 SKU 另一订单的
     null,
   );
   assert.equal(await readCatalogCache(store, 'ANOTHER-SKU'), null);
+});
+
+async function caAmountFixture(name) {
+  const ca = await Store.create({
+    systemStoreName: name,
+    walmartStoreName: name,
+    marketplace: 'CA',
+  });
+  const raw = sample('Acknowledged', `${name}-PO`, `${name}-ORDER`);
+  raw.orderLines.orderLine[0].charges = {
+    charge: [
+      {
+        chargeType: 'PRODUCT',
+        chargeName: 'ItemPrice',
+        chargeAmount: { amount: 119.99, currency: 'CAD' },
+        tax: { taxAmount: { amount: 0, currency: 'CAD' } },
+      },
+      {
+        chargeType: 'PRODUCT',
+        chargeName: 'ITEM_PRICE_AFTER_DISCOUNT',
+        chargeAmount: { amount: 119.99, currency: 'CAD' },
+      },
+    ],
+  };
+  await persistOrder(ca, raw, new Map(), actor);
+  const item = await OrderItem.findOne({ where: { shopName: name } });
+  const purchase = await Purchase.findOne({ where: { itemId: item.id } });
+  const receipt = await WalmartReceipt.findOne({ where: { storeId: ca.id } });
+  return { ca, raw, item, purchase, receipt };
+}
+
+test('加拿大重复价格正常同步只保存119.99，重复同步不新增且保留人工采购数据', async () => {
+  const f = await caAmountFixture('CA-AMOUNT-SYNC');
+  assert.equal(Number(f.item.orderAmount), 119.99);
+  await f.purchase.update({
+    purchaseLinkAmount: '50',
+    purchaseAmount: '40',
+    purchaseCost: '35',
+    followupNote: '保留采购信息',
+  });
+  await persistOrder(f.ca, f.raw, new Map(), actor);
+  await f.item.reload();
+  await f.purchase.reload();
+  assert.equal(Number(f.item.orderAmount), 119.99);
+  assert.equal(f.purchase.priceFactor, '2.0398');
+  assert.equal(Number(f.purchase.purchaseCost), 35);
+  assert.equal(f.purchase.followupNote, '保留采购信息');
+  assert.equal(await OrderItem.count({ where: { shopName: f.ca.systemStoreName } }), 1);
+});
+
+test('加拿大历史金额修复默认预览，执行后幂等，保留原快照及其他订单采购字段', async () => {
+  const f = await caAmountFixture('CA-AMOUNT-REPAIR');
+  await f.item.update({ orderAmount: '239.98' });
+  await f.purchase.update({
+    purchaseLinkAmount: '50',
+    priceFactor: '4.0797',
+    purchaseAmount: '40',
+    purchaseCost: '35',
+    followupNote: '保持',
+    settlement: '已结算',
+    commissionRate: '10',
+  });
+  await f.item.reload();
+  await f.purchase.reload();
+  const beforeItem = f.item.toJSON(),
+    beforePurchase = f.purchase.toJSON(),
+    beforeReceipt = f.receipt.toJSON();
+  const audits = await AuditLog.count();
+  const preview = await repairCanadaAmounts(f.ca, f.receipt.id);
+  assert.equal(preview[0].status, 'would_update');
+  assert.equal(Number(preview[0].before.orderAmount), 239.98);
+  assert.equal(Number(preview[0].after.orderAmount), 119.99);
+  assert.deepEqual((await f.item.reload()).toJSON(), beforeItem);
+  assert.deepEqual((await f.purchase.reload()).toJSON(), beforePurchase);
+  assert.equal(await AuditLog.count(), audits);
+  const applied = await repairCanadaAmounts(f.ca, f.receipt.id, { apply: true });
+  assert.equal(applied[0].status, 'updated');
+  await f.item.reload();
+  await f.purchase.reload();
+  assert.equal(Number(f.item.orderAmount), 119.99);
+  assert.equal(f.item.version, beforeItem.version + 1);
+  assert.equal(f.purchase.priceFactor, '2.0398');
+  for (const key of Object.keys(beforeItem).filter(
+    (key) => !['orderAmount', 'version', 'updatedAt'].includes(key),
+  ))
+    assert.deepEqual(f.item.toJSON()[key], beforeItem[key], key);
+  for (const key of Object.keys(beforePurchase).filter(
+    (key) => !['priceFactor', 'updatedAt'].includes(key),
+  ))
+    assert.deepEqual(f.purchase.toJSON()[key], beforePurchase[key], key);
+  assert.deepEqual((await f.receipt.reload()).toJSON(), beforeReceipt);
+  assert.equal(await AuditLog.count(), audits + 1);
+  assert.equal(
+    (await repairCanadaAmounts(f.ca, f.receipt.id, { apply: true }))[0].status,
+    'unchanged',
+  );
+  assert.equal(await AuditLog.count(), audits + 1);
+});
+
+test('加拿大修复跳过已关闭、绑定不符和金额不符订单，审计失败全部回滚', async () => {
+  const f = await caAmountFixture('CA-AMOUNT-GUARDS');
+  await f.item.update({ orderAmount: '239.98', isManuallyClosed: true });
+  assert.equal(
+    (await repairCanadaAmounts(f.ca, f.receipt.id, { apply: true }))[0].status,
+    'skipped',
+  );
+  await f.item.update({ isManuallyClosed: false, orderAmount: '200' });
+  assert.equal(
+    (await repairCanadaAmounts(f.ca, f.receipt.id, { apply: true }))[0].status,
+    'skipped',
+  );
+  await f.item.update({ orderAmount: '239.98', quantity: 2 });
+  assert.equal(
+    (await repairCanadaAmounts(f.ca, f.receipt.id, { apply: true }))[0].status,
+    'skipped',
+  );
+  await f.item.update({ quantity: 1 });
+  await f.purchase.update({ purchaseLinkAmount: '50', priceFactor: '4.0797' });
+  await f.item.reload();
+  await f.purchase.reload();
+  const itemBefore = f.item.toJSON(),
+    purchaseBefore = f.purchase.toJSON();
+  const create = AuditLog.create;
+  try {
+    AuditLog.create = async () => {
+      throw new Error('audit failure');
+    };
+    await assert.rejects(
+      () => repairCanadaAmounts(f.ca, f.receipt.id, { apply: true }),
+      /audit failure/,
+    );
+  } finally {
+    AuditLog.create = create;
+  }
+  assert.deepEqual((await f.item.reload()).toJSON(), itemBefore);
+  assert.deepEqual((await f.purchase.reload()).toJSON(), purchaseBefore);
+  await assert.rejects(() => repairCanadaAmounts(store, f.receipt.id, { apply: true }), /加拿大/);
 });

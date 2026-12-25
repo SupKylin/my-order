@@ -10,7 +10,13 @@ import BusinessDatePicker from '../components/BusinessDatePicker.vue';
 
 const report = ref(null),
   loading = ref(false);
-const draft = reactive({ marketplace: 'US', dates: [], storeIds: [], ownerId: null });
+const draft = reactive({
+  marketplace: 'US',
+  dates: [],
+  storeIds: [],
+  ownerId: null,
+  refundStartMonth: '',
+});
 const datePicker = ref(null);
 const applied = ref({ scope: 'summary', marketplace: 'US', storeIds: [], ownerId: null });
 const stores = computed(() => report.value?.storeOptions || []);
@@ -22,6 +28,10 @@ async function load() {
     const data = await loadHomeReport(applied.value);
     if (version !== requestVersion) return;
     report.value = data;
+    if (!applied.value.refundStartMonth && data.refundPeriod) {
+      draft.refundStartMonth = data.refundPeriod.startMonth;
+      applied.value = { ...applied.value, refundStartMonth: data.refundPeriod.startMonth };
+    }
     if (!applied.value.startDate) {
       applied.value = { ...applied.value, startDate: data.startDate, endDate: data.endDate };
       draft.dates = [data.startDate, data.endDate];
@@ -39,6 +49,7 @@ function query() {
     marketplace: draft.marketplace,
     storeIds: [...draft.storeIds],
     ownerId: draft.ownerId || null,
+    refundStartMonth: draft.refundStartMonth || undefined,
     startDate: draft.dates?.[0],
     endDate: draft.dates?.[1],
   };
@@ -104,6 +115,24 @@ onMounted(load);
         >
         <el-button :disabled="loading" @click="reset">重置</el-button>
       </div>
+      <div class="refund-window-filter">
+        <label for="refund-start-month">{{
+          draft.marketplace === 'CA' ? '退款统计起始月' : '退款报表起始月'
+        }}</label>
+        <el-date-picker
+          id="refund-start-month"
+          v-model="draft.refundStartMonth"
+          type="month"
+          value-format="YYYY-MM"
+          :clearable="false"
+          aria-label="退款报表起始月"
+          placeholder="默认11月起"
+        />
+        <span
+          >连续12个月 · {{ report?.refundPeriod?.startMonth || '—' }} 至
+          {{ report?.refundPeriod?.endMonth || '—' }} · 点击查询生效</span
+        >
+      </div>
       <p>
         点击查询后统一应用全部列表和汇总；订单按所选 PST
         自然日实时统计。绩效及财务数据按各自平台周期展示。
@@ -119,6 +148,17 @@ onMounted(load);
 </template>
 
 <style scoped>
+.refund-window-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  font-size: 12px;
+}
+.refund-window-filter span {
+  color: var(--el-text-color-secondary);
+}
 .overview-scroll {
   height: 100%;
   min-height: 0;
