@@ -9,6 +9,8 @@ import ExcelJS from 'exceljs';
 import { config } from '../src/config.js';
 import { auditCutoff } from '../src/lib/audit-context.js';
 
+// 默认模拟线上 UTC 容器，避免本机北京时间掩盖原生 SQL 日期转换错误；可显式指定 TZ 做矩阵验证。
+process.env.TZ ||= 'UTC';
 const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'order-retention-'));
 config.storage = temporary;
 const { db, Upload, ImportJob, AuditLog } = await import('../src/models.js');
@@ -141,6 +143,7 @@ integration('预览无删除；只清过期原文件；历史记录、图片、�
   const result = await applyRetention(now);
   assert.equal(result.files, 2);
   assert.equal(result.auditDeleted, 1);
+  assert.equal(result.auditRemaining, 0);
   assert.equal(await AuditLog.count({ where: { action: 'boundary' } }), 1);
   assert.equal(JSON.stringify((await ImportJob.findAll()).map((row) => row.toJSON())), snapshot);
   assert.ok(await Upload.findByPk(expired.id));

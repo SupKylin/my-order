@@ -284,11 +284,12 @@ export async function getAudit(id, user) {
 export async function cleanupAudit(now = new Date(), maxBatches = 10) {
   let total = 0;
   for (let batch = 0; batch < maxBatches; batch++) {
-    const [, meta] = await db.query(
-      'DELETE FROM audit_logs WHERE createdAt < :cutoff ORDER BY createdAt LIMIT 1000',
-      { replacements: { cutoff: auditCutoff(now) } },
-    );
-    const count = Number(meta.affectedRows || 0);
+    // 通过模型日期类型使用连接的 +08:00 时区；原生 replacements 的 Date
+    // 会使用进程时区，UTC 容器中比列表的保留边界落后 8 小时。
+    const count = await AuditLog.destroy({
+      where: { createdAt: { [Op.lt]: auditCutoff(now) } },
+      limit: 1000,
+    });
     total += count;
     if (count < 1000) break;
     await new Promise((resolve) => setTimeout(resolve, 50));

@@ -10,7 +10,7 @@
 
 ## 运行与发布
 
-- 正式容器my-order，镜像my-order:release-20261223095217640-352850，与旧服运行镜像ID一致。
+- 正式容器my-order；迁移时镜像为my-order:release-20261223095217640-352850，与旧服镜像ID一致。迁移后已发布数据保留功能，当前镜像my-order:release-20261225102230302-3ea81b，见[数据保留策略](data-retention.md)。
 - 应用仅监听127.0.0.1:3100，Nginx独立监听8080。
 - 项目/www/wwwroot/my-order，正式环境配置backend/.env（受限权限）。
 - 新服现有MySQL 5.7.40，正式库my_order，独立本机账号order_app；预发布my_order_staging/order_staging、测试my-order-test/order_test。
